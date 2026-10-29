@@ -1,0 +1,46 @@
+#!/opt/corral/venv/bin/python3
+"""
+corral's server-side commands (`corral-manage roles grant ana@REALM admin`, `corral-manage db
+upgrade`): Flask's CLI, run as the corral user with its configuration.
+
+Needs root, because /etc/corral/corral.env is readable only by root and corral. The settings
+travel in the environment of the exec'd process, never in argv (CLAUDE.md: secrets never in
+argv), and privileges are dropped before anything of corral's runs.
+"""
+
+import os
+import pwd
+import sys
+
+ENV_FILE = "/etc/corral/corral.env"
+
+
+def read_env(path: str) -> dict:
+    values = {}
+    with open(path) as handle:
+        for line in handle:
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, value = line.split("=", 1)
+                values[key.strip()] = value.strip()
+    return values
+
+
+def main() -> None:
+    if os.geteuid() != 0:
+        sys.exit("corral-manage: run it with sudo")
+    account = pwd.getpwnam("corral")
+    environment = {
+        "PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8",
+        "HOME": account.pw_dir, "FLASK_APP": "wsgi.py", "KRB5_CONFIG": "/etc/krb5.conf",
+        **read_env(ENV_FILE),
+    }
+    os.chdir("/opt/corral/backend")
+    os.setgroups([])
+    os.setgid(account.pw_gid)
+    os.setuid(account.pw_uid)
+    os.execve("/opt/corral/venv/bin/flask", ["flask", *sys.argv[1:]], environment)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,17 @@
+target-version = "py311"
+line-length = 100
+extend-exclude = ["backend/migrations/versions"]
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP", "S"]
+ignore = [
+  "S101",  # assert is how pytest tests
+]
+
+[lint.per-file-ignores]
+"**/tests/**" = ["S105", "S106"]  # test fixtures carry fake secrets on purpose
+"scripts/checks/**" = ["S603", "S607"]
+"setup/**" = ["S603", "S607", "S108"]  # the installer runs host commands with fixed argv (ADR 0010)  # tooling that runs git with a fixed argv; the backend rule is check-incus-boundary
+
+[lint.isort]
+known-first-party = ["api", "app", "config", "domains", "infrastructure", "models", "shared", "tests", "version", "corral_cli", "corral_setup"]

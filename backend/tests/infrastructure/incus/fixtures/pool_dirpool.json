@@ -1,0 +1,27 @@
+{
+  "body": {
+    "error": "",
+    "error_code": 0,
+    "metadata": {
+      "config": {
+        "source": "/var/lib/incus/storage-pools/dirpool"
+      },
+      "description": "",
+      "driver": "dir",
+      "locations": [
+        "corral-lab-2"
+      ],
+      "name": "dirpool",
+      "status": "Created",
+      "used_by": [
+        "/1.0/instances/gb-like"
+      ]
+    },
+    "operation": "",
+    "status": "Success",
+    "status_code": 200,
+    "type": "sync"
+  },
+  "etag": "\"8ede4aa33b8c5313892a2e12311d38793f1b2d08ea2856b03a5856cb460e4aa1\"",
+  "http_status": 200
+}

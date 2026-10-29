@@ -1,0 +1,21 @@
+[Unit]
+Description=Redis for corral only: a unix socket only corral can open, no TCP port
+Documentation=https://redis.io/docs/
+ConditionPathExists=/etc/corral/redis.conf
+
+[Service]
+Type=simple
+User=corral
+Group=corral
+RuntimeDirectory=corral-redis
+RuntimeDirectoryMode=0700
+StateDirectory=corral-redis
+ExecStart=/usr/bin/redis-server /etc/corral/redis.conf
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

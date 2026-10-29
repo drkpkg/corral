@@ -1,0 +1,32 @@
+{
+  "body": {
+    "error": "",
+    "error_code": 0,
+    "metadata": [
+      {
+        "architecture": "x86_64",
+        "config": {},
+        "database": true,
+        "description": "",
+        "failure_domain": "default",
+        "groups": [
+          "default"
+        ],
+        "message": "Fully operational",
+        "roles": [
+          "database-leader",
+          "database"
+        ],
+        "server_name": "corral-lab-2",
+        "status": "Online",
+        "url": "https://10.42.0.190:8443"
+      }
+    ],
+    "operation": "",
+    "status": "Success",
+    "status_code": 200,
+    "type": "sync"
+  },
+  "etag": null,
+  "http_status": 200
+}

@@ -1,0 +1,30 @@
+{
+  "body": {
+    "error": "",
+    "error_code": 0,
+    "metadata": {
+      "class": "task",
+      "created_at": "2026-10-12T21:34:34.461300646Z",
+      "description": "Deleting instance",
+      "err": "",
+      "id": "99c83aa9-6e36-4158-addd-c3b38e6be7b2",
+      "location": "corral-lab-2",
+      "may_cancel": false,
+      "metadata": {},
+      "resources": {
+        "instances": [
+          "/1.0/instances/fx-web"
+        ]
+      },
+      "status": "Running",
+      "status_code": 103,
+      "updated_at": "2026-10-12T21:34:34.461300646Z"
+    },
+    "operation": "/1.0/operations/99c83aa9-6e36-4158-addd-c3b38e6be7b2",
+    "status": "Operation created",
+    "status_code": 100,
+    "type": "async"
+  },
+  "etag": null,
+  "http_status": 202
+}

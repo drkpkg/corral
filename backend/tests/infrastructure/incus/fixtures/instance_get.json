@@ -1,0 +1,85 @@
+{
+  "body": {
+    "error": "",
+    "error_code": 0,
+    "metadata": {
+      "architecture": "x86_64",
+      "config": {
+        "image.architecture": "amd64",
+        "image.description": "Debian trixie amd64 (20261012_05:24)",
+        "image.os": "Debian",
+        "image.release": "trixie",
+        "image.serial": "20261012_05:24",
+        "image.type": "squashfs",
+        "image.variant": "default",
+        "user.corral.revision": "1",
+        "user.corral.service": "web",
+        "user.corral.stack": "11111111-1111-4111-8111-111111111111",
+        "volatile.apply_template": "create",
+        "volatile.base_image": "7aa4e23f890563997150382e8c6446c5eea76de86a9964a35ec7e2b60354c6ac",
+        "volatile.cloud-init.instance-id": "23bba7e8-626c-4733-b549-d2ea0c9d526b",
+        "volatile.eth0.hwaddr": "10:66:6a:7a:a7:80",
+        "volatile.idmap.base": "0",
+        "volatile.idmap.next": "[{\"Isuid\":true,\"Isgid\":false,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000},{\"Isuid\":false,\"Isgid\":true,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000}]",
+        "volatile.last_state.idmap": "[]",
+        "volatile.uuid": "18aea6f0-2181-497f-9d56-fa61be8f7e0d",
+        "volatile.uuid.generation": "18aea6f0-2181-497f-9d56-fa61be8f7e0d"
+      },
+      "created_at": "2026-10-12T21:34:30.918230423Z",
+      "description": "",
+      "devices": {},
+      "ephemeral": false,
+      "expanded_config": {
+        "image.architecture": "amd64",
+        "image.description": "Debian trixie amd64 (20261012_05:24)",
+        "image.os": "Debian",
+        "image.release": "trixie",
+        "image.serial": "20261012_05:24",
+        "image.type": "squashfs",
+        "image.variant": "default",
+        "user.corral.revision": "1",
+        "user.corral.service": "web",
+        "user.corral.stack": "11111111-1111-4111-8111-111111111111",
+        "volatile.apply_template": "create",
+        "volatile.base_image": "7aa4e23f890563997150382e8c6446c5eea76de86a9964a35ec7e2b60354c6ac",
+        "volatile.cloud-init.instance-id": "23bba7e8-626c-4733-b549-d2ea0c9d526b",
+        "volatile.eth0.hwaddr": "10:66:6a:7a:a7:80",
+        "volatile.idmap.base": "0",
+        "volatile.idmap.next": "[{\"Isuid\":true,\"Isgid\":false,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000},{\"Isuid\":false,\"Isgid\":true,\"Hostid\":1000000,\"Nsid\":0,\"Maprange\":1000000000}]",
+        "volatile.last_state.idmap": "[]",
+        "volatile.uuid": "18aea6f0-2181-497f-9d56-fa61be8f7e0d",
+        "volatile.uuid.generation": "18aea6f0-2181-497f-9d56-fa61be8f7e0d"
+      },
+      "expanded_devices": {
+        "eth0": {
+          "name": "eth0",
+          "network": "incusbr0",
+          "type": "nic"
+        },
+        "root": {
+          "path": "/",
+          "pool": "default",
+          "size": "10GiB",
+          "type": "disk"
+        }
+      },
+      "last_used_at": "1970-01-01T00:00:00Z",
+      "location": "corral-lab-2",
+      "name": "fx-web",
+      "profiles": [
+        "default"
+      ],
+      "project": "default",
+      "stateful": false,
+      "status": "Stopped",
+      "status_code": 102,
+      "type": "container"
+    },
+    "operation": "",
+    "status": "Success",
+    "status_code": 200,
+    "type": "sync"
+  },
+  "etag": "\"1fb17267ddf6dd8e03fc04ded0436924550d0f88351d78ca70fd6fbabd8d681f\"",
+  "http_status": 200
+}

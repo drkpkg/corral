@@ -1,0 +1,46 @@
+{
+  "body": {
+    "error": "",
+    "error_code": 0,
+    "metadata": [
+      {
+        "config": {
+          "features.images": "true",
+          "features.networks": "true",
+          "features.networks.zones": "true",
+          "features.profiles": "true",
+          "features.storage.buckets": "true",
+          "features.storage.volumes": "true"
+        },
+        "description": "Default Incus project",
+        "name": "default",
+        "used_by": [
+          "/1.0/instances/gb-like",
+          "/1.0/images/7aa4e23f890563997150382e8c6446c5eea76de86a9964a35ec7e2b60354c6ac",
+          "/1.0/networks/incusbr0",
+          "/1.0/profiles/default",
+          "/1.0/storage-pools/looppool/volumes/custom/nosize?target=corral-lab-2"
+        ]
+      },
+      {
+        "config": {
+          "features.images": "false",
+          "features.profiles": "false",
+          "features.storage.buckets": "true",
+          "features.storage.volumes": "true"
+        },
+        "description": "",
+        "name": "team-b",
+        "used_by": [
+          "/1.0/storage-pools/default/volumes/custom/b-data?project=team-b&target=corral-lab-2"
+        ]
+      }
+    ],
+    "operation": "",
+    "status": "Success",
+    "status_code": 200,
+    "type": "sync"
+  },
+  "etag": null,
+  "http_status": 200
+}

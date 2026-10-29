@@ -1,0 +1,32 @@
+{
+  "body": {
+    "error": "",
+    "error_code": 0,
+    "metadata": {
+      "enabled": true,
+      "member_config": [
+        {
+          "description": "\"size\" property for storage pool \"corral\"",
+          "entity": "storage-pool",
+          "key": "size",
+          "name": "corral",
+          "value": ""
+        },
+        {
+          "description": "\"source\" property for storage pool \"corral\"",
+          "entity": "storage-pool",
+          "key": "source",
+          "name": "corral",
+          "value": ""
+        }
+      ],
+      "server_name": "corral-lab-1"
+    },
+    "operation": "",
+    "status": "Success",
+    "status_code": 200,
+    "type": "sync"
+  },
+  "etag": "\"fa4397a6fc0c7982435179391cb1adec8c112f15b70e528682bca6c945331722\"",
+  "http_status": 200
+}

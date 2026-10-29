@@ -1,0 +1,505 @@
+"""
+Plan (ADR 0005): read the revision and what Incus holds for the stack (by key, ADR 0009), and
+produce the ordered actions an apply would run, with a hash of everything the plan was made
+from. A plan is read-only: it writes nothing to Incus and nothing to the database.
+
+Phase 2 plans a stack's creation, a resumed creation (what an interrupted apply left is
+observed and not redone), and its deletion. Changing what exists is phase 3, and a plan that
+would need it is refused, as is any plan built on something that could not be read (unknown is
+not zero).
+"""
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from urllib.parse import urlsplit
+
+from domains.cluster import gpus, observation
+from domains.cluster.sizes import parse_size
+from domains.ingress.plan import plan_route_removal, plan_routes, routes_still_served
+from domains.stacks import addresses, interpolation, names
+from domains.stacks.actions import ACTIONS
+from domains.stacks.observe import everything, observe, owned_objects, snapshot
+from infrastructure.incus import IncusError, IncusUnreachable, NotFound, ScopeError
+
+OCI_SERVERS = {"docker.io": "https://docker.io"}
+INCUS_IMAGES = "https://images.linuxcontainers.org"
+DEFAULT_DNS_DOMAIN = "incus"
+
+
+class PlanRefused(Exception):
+    def __init__(self, problems: list[str]):
+        super().__init__("; ".join(problems))
+        self.problems = problems
+
+
+@dataclass
+class PlanResult:
+    document: dict
+    hash: str
+    member: str
+
+
+@dataclass
+class _Facts:
+    member: str
+    member_address: str
+    dns_domain: str
+    pool: str
+    network: str
+    subnet: str | None = None
+    scope: object = None
+    problems: list[str] = field(default_factory=list)
+
+
+def seconds(duration: str) -> int:
+    return int(duration[:-1]) * (60 if duration.endswith("m") else 1)
+
+
+def _hash(document: dict, observed: list, digest: str | None, secrets: list[str]) -> str:
+    canonical = json.dumps({"document": document, "observed": observed, "digest": digest,
+                            "secrets": secrets}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _action(name: str, target: str, summary: str, params: dict, timeout: int | None = None):
+    return {"action": name, "target": target, "summary": summary, "params": params,
+            "timeout": timeout or ACTIONS[name].timeout}
+
+
+# -- the cluster's facts ------------------------------------------------------------------------
+
+def _member_address(member: dict) -> str:
+    return urlsplit(member.get("url") or "").hostname or ""
+
+
+def _free(incus, pool: str, member: str) -> int | None:
+    for entry in observation.pools(incus).get("pools") or []:
+        if entry.get("pool") == pool and entry.get("member") == member:
+            return entry.get("free")
+    return None
+
+
+def _choose_member(incus, cluster, stack, placement: dict) -> tuple[dict | None, list[str]]:
+    members = {m["server_name"]: m for m in incus.members()}
+    if stack.member:
+        member = members.get(stack.member)
+        if member is None:
+            return None, [f"the stack's member {stack.member} is no longer in the cluster"]
+        wanted = placement.get("member")
+        group = placement.get("group")
+        if (wanted and wanted != stack.member) or (group and group not in member.get("groups",
+                                                                                   [])):
+            return None, [f"placement {placement} no longer names {stack.member}; moving a "
+                          f"stack comes with PLAN 6.3"]
+        return member, []
+    if "member" in placement:
+        member = members.get(placement["member"])
+        if member is None:
+            return None, [f"spec.placement.member: no member {placement['member']!r}"]
+        candidates = [member]
+    else:
+        candidates = [m for m in members.values() if placement["group"] in (m.get("groups") or [])]
+        if not candidates:
+            return None, [f"spec.placement.group: no member is in group {placement['group']!r}"]
+    online = [m for m in candidates if m.get("status") == "Online"]
+    if not online:
+        return None, [f"no member of {[m['server_name'] for m in candidates]} is Online"]
+    if len(online) == 1:
+        return online[0], []
+    if not cluster.stack_pool:
+        return None, ["the cluster has no stack pool, so members cannot be compared"]
+    free = {m["server_name"]: _free(incus, cluster.stack_pool, m["server_name"]) for m in online}
+    unknown = sorted(name for name, value in free.items() if value is None)
+    if unknown:
+        return None, [f"free capacity on pool {cluster.stack_pool} is unknown on "
+                      f"{', '.join(unknown)}; a member cannot be chosen on an unknown"]
+    best = max(online, key=lambda m: (free[m["server_name"]], m["server_name"]))
+    return best, []
+
+
+def _facts(incus, cluster, stack, manifest: dict) -> _Facts:
+    problems = []
+    member, refused = _choose_member(incus, cluster, stack, manifest["spec"]["placement"])
+    problems += refused
+    if not cluster.stack_pool:
+        problems.append("the cluster has no stack pool (PUT /api/v1/cluster/settings)")
+    if not cluster.stack_network:
+        problems.append("the cluster has no stack network (PUT /api/v1/cluster/settings)")
+    if member is None or problems:
+        raise PlanRefused(problems)
+    name = member["server_name"]
+    try:
+        scope = incus.scope(manifest["metadata"]["project"], target=name)
+    except ScopeError as error:
+        raise PlanRefused([f"metadata.project: {error}"]) from None
+    try:
+        network = incus.network(scope, cluster.stack_network)
+    except NotFound:
+        raise PlanRefused([f"the stack network {cluster.stack_network!r} does not exist in "
+                           f"project {manifest['metadata']['project']}"]) from None
+    if network.data.get("type") != "bridge" or not network.data.get("managed"):
+        problems.append(f"the stack network {cluster.stack_network} is not a managed bridge")
+    pools = {p["name"]: p for p in incus.pools()}
+    wanted = {cluster.stack_pool} | {v.get("pool") or cluster.stack_pool
+                                     for v in (manifest["spec"].get("volumes") or {}).values()}
+    for pool in sorted(wanted):
+        if pool not in pools:
+            problems.append(f"pool {pool!r} does not exist")
+        elif name not in (pools[pool].get("locations") or [name]):
+            problems.append(f"pool {pool!r} is not on member {name}")
+    if problems:
+        raise PlanRefused(problems)
+    return _Facts(member=name, member_address=_member_address(member),
+                  dns_domain=network.config.get("dns.domain") or DEFAULT_DNS_DOMAIN,
+                  pool=cluster.stack_pool, network=cluster.stack_network,
+                  subnet=network.config.get("ipv4.address"), scope=scope)
+
+
+# -- rendering ----------------------------------------------------------------------------------
+
+def image_source(image: dict) -> dict:
+    if "oci" in image:
+        registry, _, alias = image["oci"].partition("/")
+        return {"type": "image", "protocol": "oci",
+                "server": OCI_SERVERS.get(registry, f"https://{registry}"), "alias": alias}
+    return {"type": "image", "protocol": "simplestreams", "server": INCUS_IMAGES,
+            "alias": image["incus"].removeprefix("images:")}
+
+
+def _image_label(image: dict) -> str:
+    return image.get("oci") or image.get("incus")
+
+
+def _values(stack_name: str, cluster, facts: _Facts, manifest: dict) -> dict:
+    values = {
+        "stack.name": stack_name, "stack.member": facts.member,
+        "stack.member_address": facts.member_address, "cluster.domain": cluster.domain,
+        "cluster.ingress.http_port": cluster.ingress_http_port,
+        "cluster.ingress.https_port": cluster.ingress_https_port,
+    }
+    for service, spec in manifest["spec"]["services"].items():
+        instance = names.instance_name(stack_name, service, names.first_slot(spec))
+        values[f"services.{service}.host"] = f"{instance}.{facts.dns_domain}"
+    return values
+
+
+def _render(text: str, values: dict, secrets_allowed: bool) -> str:
+    """Secrets stay as written when they are allowed (they are rendered by the step); anywhere
+    else the text renders completely."""
+    return interpolation.render(text, values, None if secrets_allowed else {})
+
+
+def instance_spec(stack_name: str, service_name: str, service: dict, manifest: dict,
+                  facts: _Facts, values: dict, pin: str | None = None) -> dict:
+    resources = service["resources"]
+    config = {"limits.cpu": str(resources["cpu"]), "limits.memory": resources["memory"]}
+    if "processes" in resources:
+        config["limits.processes"] = str(resources["processes"])
+    for key, value in (service.get("env") or {}).items():
+        text = f"${{secret:{value['secret']}}}" if isinstance(value, dict) else value
+        config[f"environment.{key}"] = _render(text, values, True)
+    incus = service.get("incus") or {}
+    for key, value in (incus.get("config") or {}).items():
+        config[key] = _render(value, values, False)
+
+    devices = {
+        "root": {"type": "disk", "path": "/", "pool": facts.pool, "size": resources["disk"]},
+        "eth0": {"type": "nic", "name": "eth0", "network": facts.network},
+    }
+    if pin:
+        devices["eth0"]["ipv4.address"] = pin       # asked for by ${services.<name>.ipv4}
+    volumes = manifest["spec"].get("volumes") or {}
+    for mount in service.get("mounts") or []:
+        device = {"type": "disk", "pool": volumes[mount["volume"]].get("pool") or facts.pool,
+                  "source": names.volume_name(stack_name, mount["volume"]),
+                  "path": mount["path"]}
+        if mount.get("readonly"):
+            device["readonly"] = "true"
+        devices[f"{names.VOLUME_DEVICE_PREFIX}{mount['volume']}"] = device
+    for device, options in (incus.get("devices") or {}).items():
+        devices[device] = {k: _render(v, values, False) for k, v in options.items()}
+    if service.get("gpu"):
+        devices["gpu"] = gpus.device(service["gpu"])
+    return {
+        "source": image_source(service["image"]),
+        "type": "virtual-machine" if service.get("type") == "vm" else "container",
+        "config": config, "devices": devices, "profiles": [],
+    }
+
+
+def _files(service: dict, values: dict) -> list[dict]:
+    return [{"path": f["path"], "mode": f["mode"], "uid": f["uid"], "gid": f["gid"],
+             "content": _render(f["content"], values, True)} for f in service["files"]]
+
+
+def service_order(services: dict) -> list[str]:
+    """Services that others name (`${services.db.host}`) come first, so they are ready before
+    the ones that use them start. A cycle falls back to the declared names' order."""
+    needs = {}
+    for name, service in services.items():
+        texts = [v for v in (service.get("env") or {}).values() if isinstance(v, str)]
+        texts += [f["content"] for f in service.get("files") or []]
+        needs[name] = {n for t in texts for n in interpolation.service_names(t)} - {name}
+    order, placed = [], set()
+    while len(order) < len(services):
+        ready = sorted(n for n in services if n not in placed and needs[n] <= placed)
+        if not ready:
+            ready = sorted(n for n in services if n not in placed)[:1]
+        order.append(ready[0])
+        placed.add(ready[0])
+    return order
+
+
+# -- plans --------------------------------------------------------------------------------------
+
+def _capacity(incus, facts: _Facts, bookings: dict[str, int]) -> list[str]:
+    problems = []
+    for pool, amount in sorted(bookings.items()):
+        if amount <= 0:
+            continue
+        free = _free(incus, pool, facts.member)
+        if free is None:
+            problems.append(f"free capacity on pool {pool} ({facts.member}) is unknown; "
+                            f"a plan is never built on an unknown")
+        elif amount > free:
+            problems.append(f"pool {pool} on {facts.member} has {free // 2**20} MiB free; this "
+                            f"plan books {amount // 2**20} MiB")
+    return problems
+
+
+def plan_apply(incus, cluster, stack, revision, secrets_set: set[str]) -> PlanResult:
+    manifest = revision.normalized
+    stack_name = manifest["metadata"]["name"]
+    project = manifest["metadata"]["project"]
+    try:
+        facts = _facts(incus, cluster, stack, manifest)
+        listed = everything(incus)
+        owned, conflicts = observe(incus, stack.id, names.derived(manifest), listed)
+        pins, pin_problems = _pins(incus, manifest, facts, owned, listed[0])
+    except (IncusError, IncusUnreachable) as error:
+        raise PlanRefused([f"Incus could not be read: {error}"]) from None
+    problems = list(conflicts) + pin_problems
+
+    spec = manifest["spec"]
+    secrets = spec.get("secrets") or {}
+    missing = sorted(n for n in secrets if n not in secrets_set)
+    if missing:
+        problems.append(f"secret(s) without a value: {', '.join(missing)} (corral secret set)")
+
+    values = _values(stack_name, cluster, facts, manifest)
+    values.update({f"services.{service}.ipv4": address for service, address in pins.items()})
+    owned_volumes = {o["volume"]: o for o in owned if o["kind"] == names.VOLUME}
+    owned_instances = {o["service"]: o for o in owned if o["kind"] == names.INSTANCE}
+    new = {n: s for n, s in spec["services"].items() if n not in owned_instances}
+    gpu_problems, gpu_observed = _gpus(incus, stack, new, facts, listed[0])
+    problems += gpu_problems
+    for obj in owned:
+        if obj["project"] != project or obj["member"] not in (facts.member, None):
+            problems.append(f"{obj['kind']} {obj['project']}/{obj['name']} is on "
+                            f"{obj['member']}, not {project} on {facts.member}")
+
+    actions, bookings, notes = [], {}, []
+    for volume_name in sorted(spec.get("volumes") or {}):
+        volume = spec["volumes"][volume_name]
+        pool = volume.get("pool") or facts.pool
+        target = names.volume_name(stack_name, volume_name)
+        found = owned_volumes.pop(volume_name, None)
+        if found is not None:
+            if found["size"] != volume["size"] or found["pool"] != pool:
+                problems.append(f"volume {target} exists with a different size or pool; "
+                                f"changing a volume comes with PLAN phase 3")
+            continue
+        bookings[pool] = bookings.get(pool, 0) + parse_size(volume["size"])
+        actions.append(_action("create-volume", target,
+                               f"+ volume {volume_name}  {volume['size']} on {pool}",
+                               {"project": project, "member": facts.member, "pool": pool,
+                                "name": target, "volume": volume_name, "size": volume["size"]}))
+    for leftover in owned_volumes.values():
+        problems.append(f"volume {leftover['name']} is not in the manifest; removing a volume "
+                        f"comes with PLAN phase 3")
+
+    for service_name in service_order(spec["services"]):
+        service = spec["services"][service_name]
+        slot = names.first_slot(service)
+        target = names.instance_name(stack_name, service_name, slot)
+        base = {"project": project, "member": facts.member, "name": target,
+                "service": service_name, "slot": slot}
+        found = owned_instances.pop(service_name, None)
+        needs_start = True
+        if found is not None:
+            if found["revision"] != str(revision.number):
+                problems.append(f"instance {found['name']} was made from revision "
+                                f"{found['revision']}; updating it comes with PLAN phase 3")
+                continue
+            needs_start = found["status"] != "Running"
+            if needs_start and service.get("files"):
+                # An interrupted apply may have stopped between the create and the files:
+                # write them again (an overwrite converges).
+                try:
+                    files = _files(service, values)
+                except interpolation.InterpolationError as error:
+                    problems.append(f"spec.services.{service_name}.files: {error}")
+                    continue
+                actions.append(_action("write-files", target,
+                                       f"  {service_name}: write {len(files)} file(s)",
+                                       {**base, "files": files}))
+        else:
+            try:
+                spec_ = instance_spec(stack_name, service_name, service, manifest, facts, values,
+                                      pins.get(service_name))
+            except interpolation.InterpolationError as error:
+                problems.append(f"spec.services.{service_name}: {error}")
+                continue
+            disk = service["resources"]["disk"]
+            bookings[facts.pool] = bookings.get(facts.pool, 0) + parse_size(disk)
+            label = _image_label(service["image"])
+            actions.append(_action(
+                "create-instance", target,
+                f"+ {service_name}  {label}, {service['resources']['cpu']} CPU, "
+                f"{service['resources']['memory']}, disk {disk}"
+                + (f", GPU {service['gpu']['type']} {service['gpu']['pci']}"
+                   if service.get("gpu") else ""),
+                {**base, **spec_}))
+            if service.get("files"):
+                try:
+                    files = _files(service, values)
+                except interpolation.InterpolationError as error:
+                    problems.append(f"spec.services.{service_name}.files: {error}")
+                    continue
+                actions.append(_action("write-files", target,
+                                       f"  {service_name}: write {len(files)} file(s)",
+                                       {**base, "files": files}))
+        if needs_start:
+            actions.append(_action("start-instance", target, f"  {service_name}: start", base))
+            ready = (service.get("probes") or {}).get("ready")
+            if ready:
+                probe = {k: v for k, v in ready.items() if k in ("http", "tcp", "exec")}
+                if "exec" in probe:
+                    probe["exec"] = [_render(a, values, False) for a in probe["exec"]]
+                timeout = seconds(ready["timeout"])
+                kind = next(iter(probe))
+                actions.append(_action("probe-ready", target,
+                                       f"  {service_name}: wait for ready ({kind}, "
+                                       f"{ready['timeout']})",
+                                       {**base, "probe": probe}, timeout))
+        if (service.get("probes") or {}).get("live"):
+            notes.append(f"{service_name}: live probes are not run yet (PLAN 5.4)")
+    for leftover in owned_instances.values():
+        problems.append(f"instance {leftover['name']} is not in the manifest; removing a "
+                        f"service comes with PLAN phase 3")
+
+    try:
+        routed = plan_routes(incus, cluster, stack, manifest, values, facts.member,
+                             facts.member_address)
+    except (IncusError, IncusUnreachable) as error:
+        raise PlanRefused([f"the ingress could not be read: {error}"]) from None
+    problems += routed.problems
+    for action in routed.actions:
+        actions.append(_action(action["action"], action["target"], action["summary"],
+                               action["params"], action.get("timeout")))
+    notes += routed.notes
+    problems += _capacity(incus, facts, bookings)
+    if problems:
+        raise PlanRefused(problems)
+    document = {
+        "kind": "apply", "stack": stack_name, "project": project, "member": facts.member,
+        "revision": revision.number, "from_revision": stack.applied_revision,
+        "actions": actions, "notes": notes, "routes": routed.hosts,
+        "books": {pool: amount for pool, amount in sorted(bookings.items())},
+    }
+    # Only a plan with a GPU hashes its holders, so the plans made before ADR 0018 still match.
+    observed = [snapshot(owned), routed.observed] + ([gpu_observed] if gpu_observed else [])
+    return PlanResult(document, _hash(document, observed,
+                                      revision.digest, sorted(secrets_set)), facts.member)
+
+
+def _gpus(incus, stack, services: dict, facts: _Facts,
+          instances: list[dict]) -> tuple[list[str], list]:
+    """(problems, what was observed) for the GPUs of the services about to be created (ADR
+    0018). Each one checked is booked before the next, so two services cannot take one card
+    whole."""
+    wanted = {name: s["gpu"] for name, s in sorted(services.items()) if s.get("gpu")}
+    if not wanted:
+        return [], []
+    try:
+        found = gpus.cards(incus.resources(incus.member_scope(facts.member)))
+    except (IncusError, IncusUnreachable) as error:
+        return [f"the GPUs of {facts.member} could not be read ({error}); a plan is never "
+                f"built on an unknown"], []
+    held = gpus.holders(instances, facts.member, skip_stack=stack.id)
+    observed = gpus.observed(held, {g["pci"] for g in wanted.values()})
+    problems = []
+    for name, gpu in wanted.items():
+        kind = services[name].get("type") or "container"
+        problems += gpus.problems(gpu, kind, found, held, where=f"spec.services.{name}.gpu")
+        held.append({"instance": f"(this stack) {name}", "kind": kind, "device": "gpu",
+                     "type": gpu["type"], "pci": gpu["pci"], "mdev": gpu.get("mdev"),
+                     "running": False})
+    return problems, [observed, [[c["pci"], c["render"], c["sriov"], c["mdev"]] for c in found]]
+
+
+def _pins(incus, manifest: dict, facts: _Facts, owned: list[dict],
+          instances: list[dict]) -> tuple[dict, list[str]]:
+    """service -> pinned address, read back from an existing instance or picked now."""
+    wanted = addresses.pinned_services(manifest)
+    if not wanted:
+        return {}, []
+    pins, problems, missing = {}, [], []
+    existing = {o["service"]: o for o in owned if o["kind"] == names.INSTANCE}
+    for service in sorted(wanted):
+        found = existing.get(service)
+        if found is None:
+            missing.append(service)
+        elif found["ipv4"]:
+            pins[service] = found["ipv4"]
+        else:
+            problems.append(f"instance {found['name']} has no pinned address; pinning one on an "
+                            f"existing instance comes with PLAN phase 3")
+    if missing:
+        if not facts.subnet or facts.subnet == "none":
+            return pins, problems + [f"the stack network {facts.network} has no IPv4 subnet to "
+                                     f"pin an address in"]
+        taken = addresses.used(incus.network_leases(facts.scope, facts.network), instances)
+        try:
+            picked = addresses.allocate(facts.subnet, taken, len(missing))
+        except ValueError as error:
+            return pins, problems + [str(error)]
+        pins.update(zip(missing, picked, strict=True))
+    return pins, problems
+
+
+def plan_delete(incus, stack) -> PlanResult:
+    try:
+        owned = owned_objects(incus, stack.id)
+        served = routes_still_served(incus, stack)
+        removals, routed = plan_route_removal(incus, stack)
+    except (IncusError, IncusUnreachable) as error:
+        raise PlanRefused([f"Incus could not be read: {error}"]) from None
+    if served:
+        raise PlanRefused([f"the ingress still serves routes of other stacks: "
+                           f"{', '.join(served)}; remove them first"])
+    actions = [_action(a["action"], a["target"], a["summary"], a["params"]) for a in removals]
+    for obj in (o for o in owned if o["kind"] == names.INSTANCE):
+        params = {"project": obj["project"], "member": obj["member"], "name": obj["name"],
+                  "service": obj["service"], "slot": obj["slot"]}
+        if obj["status"] != "Stopped":
+            actions.append(_action("stop-instance", obj["name"],
+                                   f"- {obj['service'] or obj['name']}: stop", params))
+        actions.append(_action("delete-instance", obj["name"],
+                               f"- {obj['service'] or obj['name']}: delete instance "
+                               f"{obj['name']}", params))
+    for obj in (o for o in owned if o["kind"] == names.VOLUME):
+        actions.append(_action("delete-volume", obj["name"],
+                               f"- volume {obj['volume'] or obj['name']}: delete "
+                               f"{obj['name']} ({obj['size']}, its data is lost)",
+                               {"project": obj["project"], "member": obj["member"],
+                                "pool": obj["pool"], "name": obj["name"],
+                                "volume": obj["volume"]}))
+    actions.append(_action("verify-released", stack.name,
+                           "  check that nothing carries the stack's key", {}))
+    document = {"kind": "delete", "stack": stack.name, "project": stack.project,
+                "member": stack.member, "revision": None, "from_revision": stack.applied_revision,
+                "actions": actions, "notes": [], "books": {}}
+    return PlanResult(document, _hash(document, [snapshot(owned), routed], None, []),
+                      stack.member or "")

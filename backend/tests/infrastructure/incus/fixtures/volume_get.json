@@ -1,0 +1,27 @@
+{
+  "body": {
+    "error": "",
+    "error_code": 0,
+    "metadata": {
+      "config": {
+        "size": "64MiB",
+        "user.corral.stack": "11111111-1111-4111-8111-111111111111",
+        "user.corral.volume": "data"
+      },
+      "content_type": "filesystem",
+      "created_at": "2026-10-12T21:34:30.772540657Z",
+      "description": "",
+      "location": "corral-lab-2",
+      "name": "fx-data",
+      "project": "default",
+      "type": "custom",
+      "used_by": []
+    },
+    "operation": "",
+    "status": "Success",
+    "status_code": 200,
+    "type": "sync"
+  },
+  "etag": "\"22bf1a71e99d56945bdc0c97104b5bc9477e852b23b3d928c78adbdde05a2a2b\"",
+  "http_status": 200
+}

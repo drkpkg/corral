@@ -1,0 +1,18 @@
+{
+  "body": {
+    "error": "",
+    "error_code": 0,
+    "metadata": {
+      "usage": {
+        "total": 209715200,
+        "used": 16384
+      }
+    },
+    "operation": "",
+    "status": "Success",
+    "status_code": 200,
+    "type": "sync"
+  },
+  "etag": null,
+  "http_status": 200
+}

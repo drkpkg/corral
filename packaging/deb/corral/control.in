@@ -1,0 +1,14 @@
+Package: corral
+Version: @VERSION@
+Architecture: amd64
+Maintainer: @MAINTAINER@
+Installed-Size: @INSTALLED_SIZE@
+Depends: adduser, ca-certificates, openssl, libgssapi-krb5-2, libkrb5-3
+Suggests: postgresql, redis-server, krb5-kdc, krb5-admin-server, libpam-krb5
+Section: admin
+Priority: optional
+Homepage: https://github.com/
+Description: manager for one Incus cluster and the stacks on it
+ corral manages one Incus cluster and the services running on it, described by
+ manifests: plan, then apply. It talks to the cluster's REST API; there is no
+ host agent. After installing, run `sudo corral-setup`.

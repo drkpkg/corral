@@ -1,0 +1,25 @@
+# Pinned: what ships in the .deb must be what make verify ran against. OSaaS learned it when an
+# unpinned SQLAlchemy resolved to 2.1 in the package build and switched the driver a
+# `postgresql://` URL means (docs/inherited-lessons.md).
+Flask==3.1.3
+Werkzeug==3.1.6
+Flask-SQLAlchemy==3.1.1
+SQLAlchemy==2.0.51
+Flask-Migrate==4.0.5
+alembic==1.20.0
+psycopg2-binary==2.9.9
+redis==5.0.1
+httpx==0.28.1
+# Manifests (ADR 0004): YAML in, checked against schema/stack.v1.json.
+PyYAML==6.0.3
+jsonschema==4.26.0
+# Operations run on RQ (ADR 0003, ADR 0005): backend/worker.py.
+rq==2.12.0
+# The terminal (ADR 0015): the browser's websocket in, Incus's websocket out.
+flask-sock==0.7.0
+websockets==17.2
+cryptography==50.0.2
+# Built from source against the system's MIT krb5 (libkrb5-dev to build, libgssapi-krb5-2 to run).
+gssapi==1.12.0
+# The production server (backend/gunicorn_conf.py: one worker).
+gunicorn==23.0.0

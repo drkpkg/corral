@@ -1,0 +1,13 @@
+{
+  "body": {
+    "error": "ETag doesn't match: 1fb17267ddf6dd8e03fc04ded0436924550d0f88351d78ca70fd6fbabd8d681f vs stale",
+    "error_code": 412,
+    "metadata": null,
+    "operation": "",
+    "status": "",
+    "status_code": 0,
+    "type": "error"
+  },
+  "etag": null,
+  "http_status": 412
+}

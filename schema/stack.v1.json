@@ -1,0 +1,408 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:corral:schema:stack.v1",
+  "title": "corral stack manifest (corral/v1)",
+  "description": "The single source for validation, change classes and the panel's types (ADR 0004, ADR 0006). Every property names its change class in x-corral-change: live, restart, replace or stack. docs/manifest.md is the prose for it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "spec"],
+  "properties": {
+    "apiVersion": {"const": "corral/v1", "x-corral-change": "stack"},
+    "kind": {"const": "Stack", "x-corral-change": "stack"},
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "project"],
+      "x-corral-change": "stack",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/stackName",
+          "description": "Derives every name (ADR 0009). A different name is a different stack.",
+          "x-corral-change": "stack"
+        },
+        "project": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$",
+          "description": "An Incus project that must exist. corral never creates one implicitly.",
+          "x-corral-change": "stack"
+        },
+        "description": {"type": "string", "maxLength": 200, "x-corral-change": "stack"}
+      }
+    },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["placement", "services"],
+      "x-corral-change": "stack",
+      "properties": {
+        "placement": {
+          "description": "Where the stack lives (ADR 0008). With a group, the member is picked once, at create time, and recorded.",
+          "x-corral-change": "stack",
+          "oneOf": [
+            {
+              "type": "object", "additionalProperties": false, "required": ["member"],
+              "properties": {"member": {"$ref": "#/$defs/incusName", "x-corral-change": "stack"}}
+            },
+            {
+              "type": "object", "additionalProperties": false, "required": ["group"],
+              "properties": {"group": {"$ref": "#/$defs/incusName", "x-corral-change": "stack"}}
+            }
+          ]
+        },
+        "secrets": {
+          "type": "object",
+          "description": "Values are never written here and never part of a revision (ADR 0004).",
+          "x-corral-change": "stack",
+          "propertyNames": {"$ref": "#/$defs/entryName"},
+          "additionalProperties": {"$ref": "#/$defs/secret", "x-corral-change": "stack"}
+        },
+        "volumes": {
+          "type": "object",
+          "x-corral-change": "stack",
+          "propertyNames": {"$ref": "#/$defs/entryName"},
+          "additionalProperties": {"$ref": "#/$defs/volume", "x-corral-change": "stack"}
+        },
+        "services": {
+          "type": "object",
+          "minProperties": 1,
+          "x-corral-change": "stack",
+          "propertyNames": {"$ref": "#/$defs/entryName"},
+          "additionalProperties": {"$ref": "#/$defs/service", "x-corral-change": "replace"}
+        },
+        "backups": {"$ref": "#/$defs/backups", "x-corral-change": "stack"}
+      }
+    }
+  },
+  "$defs": {
+    "stackName": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?$",
+      "description": "Lowercase letters, digits and '-', at most 30 characters, no underscore (ADR 0009)."
+    },
+    "entryName": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$",
+      "description": "A service, volume or secret name: at most 20 characters, so derived names stay valid host names."
+    },
+    "incusName": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$"},
+    "size": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*(MiB|GiB|TiB)$",
+      "description": "A binary size such as 512MiB or 20GiB."
+    },
+    "duration": {"type": "string", "pattern": "^[1-9][0-9]*(s|m)$"},
+    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "secret": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false, "required": ["generate"],
+          "properties": {
+            "generate": {
+              "type": "object", "additionalProperties": false,
+              "description": "Created once, never rotated by an apply (ADR 0004).",
+              "x-corral-change": "stack",
+              "properties": {
+                "length": {"type": "integer", "minimum": 16, "maximum": 128, "default": 32,
+                           "x-corral-change": "stack"},
+                "alphabet": {"enum": ["alnum", "hex", "base64url"], "default": "alnum",
+                             "x-corral-change": "stack"}
+              }
+            }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["provided"],
+          "properties": {
+            "provided": {"const": true, "description": "Set through the API; apply refuses until it is set.",
+                         "x-corral-change": "stack"}
+          }
+        }
+      ]
+    },
+    "volume": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["size"],
+      "properties": {
+        "pool": {"$ref": "#/$defs/incusName",
+                 "description": "Optional; the cluster's stack pool when absent.",
+                 "x-corral-change": "stack"},
+        "size": {"$ref": "#/$defs/size",
+                 "description": "The quota, booked against the pool (ADR 0008). It can grow; a shrink is refused.",
+                 "x-corral-change": "live"},
+        "backup": {"type": "boolean", "default": false, "x-corral-change": "stack"}
+      }
+    },
+    "envValue": {
+      "oneOf": [
+        {"type": "string", "maxLength": 4096},
+        {"type": "object", "additionalProperties": false, "required": ["secret"],
+         "properties": {"secret": {"$ref": "#/$defs/entryName", "x-corral-change": "restart"}}}
+      ]
+    },
+    "probe": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "http": {
+          "type": "object", "additionalProperties": false, "required": ["port"],
+          "x-corral-change": "stack",
+          "properties": {
+            "port": {"$ref": "#/$defs/port", "x-corral-change": "stack"},
+            "path": {"type": "string", "pattern": "^/", "default": "/", "x-corral-change": "stack"},
+            "expect": {"type": "integer", "minimum": 100, "maximum": 599, "default": 200,
+                       "x-corral-change": "stack"}
+          }
+        },
+        "tcp": {
+          "type": "object", "additionalProperties": false, "required": ["port"],
+          "x-corral-change": "stack",
+          "properties": {"port": {"$ref": "#/$defs/port", "x-corral-change": "stack"}}
+        },
+        "exec": {
+          "type": "array", "minItems": 1, "items": {"type": "string"},
+          "x-corral-change": "stack"
+        },
+        "timeout": {"$ref": "#/$defs/duration", "default": "60s",
+                    "description": "How long a ready probe may take to pass.",
+                    "x-corral-change": "stack"},
+        "every": {"$ref": "#/$defs/duration", "default": "30s",
+                  "description": "How often a live probe runs.",
+                  "x-corral-change": "stack"}
+      },
+      "oneOf": [
+        {"required": ["http"]},
+        {"required": ["tcp"]},
+        {"required": ["exec"]}
+      ]
+    },
+    "service": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image", "resources"],
+      "properties": {
+        "type": {"enum": ["container", "vm"], "default": "container", "x-corral-change": "replace"},
+        "image": {
+          "x-corral-change": "replace",
+          "oneOf": [
+            {"type": "object", "additionalProperties": false, "required": ["oci"],
+             "properties": {"oci": {"type": "string",
+                                    "pattern": "^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+(:[A-Za-z0-9._-]+|@sha256:[a-f0-9]{64})$",
+                                    "description": "registry/repository:tag, such as docker.io/library/postgres:16.",
+                                    "x-corral-change": "replace"}}},
+            {"type": "object", "additionalProperties": false, "required": ["incus"],
+             "properties": {"incus": {"type": "string", "pattern": "^images:[a-z0-9._/-]+$",
+                                      "description": "An image from images.linuxcontainers.org, such as images:debian/13.",
+                                      "x-corral-change": "replace"}}}
+          ]
+        },
+        "update": {"enum": ["recreate", "blue-green", "in-place"], "default": "recreate",
+                   "description": "How a replace happens (ADR 0006, ADR 0012).",
+                   "x-corral-change": "stack"},
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cpu", "memory"],
+          "x-corral-change": "live",
+          "properties": {
+            "cpu": {"type": "integer", "minimum": 1, "maximum": 512, "x-corral-change": "live"},
+            "memory": {"$ref": "#/$defs/size", "description": "A hard limit.", "x-corral-change": "live"},
+            "processes": {"type": "integer", "minimum": 16, "x-corral-change": "live"},
+            "disk": {"$ref": "#/$defs/size", "default": "8GiB",
+                     "description": "The root disk's quota; corral always sets one (ADR 0008). It can grow; a shrink is refused.",
+                     "x-corral-change": "live"}
+          }
+        },
+        "env": {
+          "type": "object",
+          "x-corral-change": "restart",
+          "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"},
+          "additionalProperties": {"$ref": "#/$defs/envValue", "x-corral-change": "restart"}
+        },
+        "mounts": {
+          "type": "array",
+          "x-corral-change": "restart",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["volume", "path"],
+            "properties": {
+              "volume": {"$ref": "#/$defs/entryName", "x-corral-change": "restart"},
+              "path": {"type": "string", "pattern": "^/", "x-corral-change": "restart"},
+              "readonly": {"type": "boolean", "default": false, "x-corral-change": "restart"}
+            }
+          }
+        },
+        "files": {
+          "type": "array",
+          "x-corral-change": "restart",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["path", "content"],
+            "properties": {
+              "path": {"type": "string", "pattern": "^/[^\\0]*[^/]$", "x-corral-change": "restart"},
+              "mode": {"type": "string", "pattern": "^0[0-7]{3}$", "default": "0644",
+                       "x-corral-change": "restart"},
+              "uid": {"type": "integer", "minimum": 0, "default": 0, "x-corral-change": "restart"},
+              "gid": {"type": "integer", "minimum": 0, "default": 0, "x-corral-change": "restart"},
+              "content": {"type": "string", "maxLength": 1048576, "x-corral-change": "restart"},
+              "reload": {"type": "array", "minItems": 1, "items": {"type": "string"},
+                         "description": "With reload, a change to this file is class live.",
+                         "x-corral-change": "live"}
+            }
+          }
+        },
+        "probes": {
+          "type": "object", "additionalProperties": false,
+          "x-corral-change": "stack",
+          "properties": {
+            "ready": {"$ref": "#/$defs/probe",
+                      "description": "Gates every step that creates, restarts or replaces the service.",
+                      "x-corral-change": "stack"},
+            "live": {"$ref": "#/$defs/probe",
+                     "description": "Monitoring only. It never restarts anything (ADR 0005).",
+                     "x-corral-change": "stack"}
+          }
+        },
+        "routes": {
+          "type": "array",
+          "x-corral-change": "live",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["host", "port"],
+            "properties": {
+              "host": {"type": "string", "minLength": 1, "maxLength": 253, "x-corral-change": "live"},
+              "port": {"$ref": "#/$defs/port", "x-corral-change": "live"},
+              "websocket": {"type": "boolean", "default": false, "x-corral-change": "live"},
+              "display": {"enum": ["kasmvnc", "selkies", "moonlight-web", "novnc", "guacamole"],
+                          "description": "The display protocol this route serves; the panel offers it in the instance's screen menu (ADR 0018).",
+                          "x-corral-change": "live"}
+            }
+          }
+        },
+        "gpu": {"$ref": "#/$defs/gpu", "x-corral-change": "restart"},
+        "egress": {
+          "type": "object", "additionalProperties": false,
+          "x-corral-change": "live",
+          "properties": {
+            "allow": {"type": "array", "items": {"enum": ["internet"]}, "uniqueItems": true,
+                      "x-corral-change": "live"}
+          }
+        },
+        "incus": {
+          "type": "object", "additionalProperties": false,
+          "description": "The escape hatch: raw instance config and devices.",
+          "x-corral-change": "restart",
+          "properties": {
+            "config": {
+              "type": "object",
+              "x-corral-change": "restart",
+              "propertyNames": {
+                "not": {"anyOf": [
+                  {"pattern": "^user\\.corral\\."},
+                  {"pattern": "^volatile\\."},
+                  {"pattern": "^environment\\."},
+                  {"enum": ["security.privileged", "limits.cpu", "limits.memory", "limits.processes"]}
+                ]}
+              },
+              "additionalProperties": {"type": "string", "x-corral-change": "restart"}
+            },
+            "devices": {
+              "type": "object",
+              "x-corral-change": "restart",
+              "propertyNames": {"not": {"anyOf": [{"enum": ["root", "eth0", "gpu"]}, {"pattern": "^vol-"}]}},
+              "additionalProperties": {
+                "type": "object", "required": ["type"],
+                "additionalProperties": {"type": "string", "x-corral-change": "restart"},
+                "x-corral-change": "restart"
+              }
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "description": "Two blue-green slots would share a writable volume (ADR 0006).",
+          "if": {"properties": {"update": {"const": "blue-green"}}, "required": ["update"]},
+          "then": {"properties": {"mounts": {"items": {"properties": {"readonly": {"const": true}},
+                                                       "required": ["readonly"]}}}}
+        },
+        {
+          "description": "An OCI image runs only as a container.",
+          "if": {"properties": {"type": {"const": "vm"}}, "required": ["type"]},
+          "then": {"properties": {"image": {"required": ["incus"]}}}
+        },
+        {
+          "description": "A VM takes a GPU whole, as a virtual function, as an mdev profile or through native-context; a container whole or as a MIG instance. Only a container's device nodes take a gid and a mode (ADR 0018).",
+          "if": {"properties": {"type": {"const": "vm"}}, "required": ["type"]},
+          "then": {"properties": {"gpu": {"properties": {"type": {"enum": ["physical", "native-context", "sriov", "mdev"]},
+                                                         "gid": false, "mode": false}}}},
+          "else": {"properties": {"gpu": {"properties": {"type": {"enum": ["physical", "mig"]}}}}}
+        }
+      ]
+    },
+    "gpu": {
+      "type": "object", "additionalProperties": false, "required": ["type", "pci"],
+      "description": "A GPU of the stack's member (ADR 0018).",
+      "x-corral-change": "restart",
+      "properties": {
+        "type": {"enum": ["physical", "native-context", "sriov", "mdev", "mig"],
+                 "description": "Incus's gputype.", "x-corral-change": "restart"},
+        "pci": {"type": "string", "pattern": "^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]$",
+                "description": "The card's PCI address on the member, such as 0000:01:00.0.",
+                "x-corral-change": "restart"},
+        "mdev": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+$",
+                 "description": "The mdev profile, for type mdev.", "x-corral-change": "restart"},
+        "mig": {"type": "string", "pattern": "^MIG-[0-9a-f-]+$",
+                "description": "The MIG instance's UUID, for type mig.", "x-corral-change": "restart"},
+        "gid": {"type": "integer", "minimum": 0,
+                "description": "The guest group that owns the card's device nodes, for a container (Incus's default is 0).",
+                "x-corral-change": "restart"},
+        "mode": {"type": "string", "pattern": "^0[0-7]{3}$",
+                 "description": "The device nodes' mode, for a container (Incus's default is 0660).",
+                 "x-corral-change": "restart"}
+      },
+      "allOf": [
+        {"if": {"properties": {"type": {"const": "mdev"}}}, "then": {"required": ["mdev"]},
+         "else": {"not": {"required": ["mdev"]}}},
+        {"if": {"properties": {"type": {"const": "mig"}}}, "then": {"required": ["mig"]},
+         "else": {"not": {"required": ["mig"]}}}
+      ]
+    },
+    "backups": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schedule", "target"],
+      "properties": {
+        "schedule": {"type": "string", "x-corral-change": "stack"},
+        "target": {"type": "string", "description": "A backup target declared on the cluster.",
+                   "x-corral-change": "stack"},
+        "retention": {
+          "type": "object", "additionalProperties": false,
+          "x-corral-change": "stack",
+          "properties": {
+            "daily": {"type": "integer", "minimum": 1, "x-corral-change": "stack"},
+            "weekly": {"type": "integer", "minimum": 0, "x-corral-change": "stack"},
+            "monthly": {"type": "integer", "minimum": 0, "x-corral-change": "stack"}
+          }
+        },
+        "pre": {
+          "type": "array",
+          "x-corral-change": "stack",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["service", "exec"],
+            "properties": {
+              "service": {"$ref": "#/$defs/entryName", "x-corral-change": "stack"},
+              "exec": {"type": "array", "minItems": 1, "items": {"type": "string"},
+                       "x-corral-change": "stack"}
+            }
+          }
+        },
+        "verify": {
+          "type": "object", "additionalProperties": false,
+          "x-corral-change": "stack",
+          "properties": {
+            "restore": {"type": "boolean", "x-corral-change": "stack"},
+            "probe": {"enum": ["ready"], "x-corral-change": "stack"}
+          }
+        }
+      }
+    }
+  }
+}

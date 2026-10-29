@@ -1,0 +1,24 @@
+[Unit]
+Description=corral API and panel (one web worker, ADR 0003)
+After=network-online.target postgresql.service corral-redis.service krb5-kdc.service
+Wants=network-online.target corral-redis.service
+ConditionPathExists=/etc/corral/corral.env
+
+[Service]
+Type=simple
+User=corral
+Group=corral
+EnvironmentFile=/etc/corral/corral.env
+Environment=KRB5_CONFIG=/etc/krb5.conf
+WorkingDirectory=/opt/corral/backend
+ExecStart=/opt/corral/venv/bin/gunicorn -c /opt/corral/backend/gunicorn_conf.py wsgi:app
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/corral
+
+[Install]
+WantedBy=multi-user.target

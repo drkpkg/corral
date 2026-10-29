@@ -1,0 +1,36 @@
+{
+  "body": {
+    "error": "",
+    "error_code": 0,
+    "metadata": {
+      "class": "token",
+      "created_at": "2026-10-13T07:07:44.982624013Z",
+      "description": "Executing operation",
+      "err": "",
+      "id": "90623eba-a183-4abe-a75a-58270a5df754",
+      "location": "corral-lab-1",
+      "may_cancel": true,
+      "metadata": {
+        "addresses": [
+          "10.42.0.51:8443"
+        ],
+        "expiresAt": "2026-10-13T10:07:44.978200785Z",
+        "fingerprint": "936c7c624fef4c5c70f85ca2856952690a72ffcb11a2d52abc1ffceacd767237",
+        "secret": "b4fa1dfa62d98cea09d755a07f2110b6841126a8e3e0f99c859edc551b408f84",
+        "serverName": "corral-lab-2"
+      },
+      "resources": {
+        "cluster": null
+      },
+      "status": "Running",
+      "status_code": 103,
+      "updated_at": "2026-10-13T07:07:44.982624013Z"
+    },
+    "operation": "/1.0/operations/90623eba-a183-4abe-a75a-58270a5df754",
+    "status": "Operation created",
+    "status_code": 100,
+    "type": "async"
+  },
+  "etag": null,
+  "http_status": 202
+}

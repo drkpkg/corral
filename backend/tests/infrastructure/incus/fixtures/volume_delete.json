@@ -1,0 +1,13 @@
+{
+  "body": {
+    "error": "",
+    "error_code": 0,
+    "metadata": {},
+    "operation": "",
+    "status": "Success",
+    "status_code": 200,
+    "type": "sync"
+  },
+  "etag": null,
+  "http_status": 200
+}

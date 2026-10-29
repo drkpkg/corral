@@ -1,0 +1,46 @@
+/** Images (features/images). */
+export const es = {
+  title: 'Imágenes',
+  pullHeading: 'Descargar una imagen',
+  pullTip: 'No caduca como la caché: queda hasta que la elimines, e Incus la actualiza.',
+  pulling: 'Descargando…',
+  lastUsed: 'Último uso',
+  instancesMade: 'Instancias creadas',
+  actions: 'Acciones',
+  pulledBadge: 'descargada',
+  none: 'ninguna',
+  empty: 'Sin imágenes.',
+  pages: 'Páginas de imágenes',
+  deleteHeading: (name: string) => `Eliminar imagen ${name}`,
+  deleteExplain: (size: string, hasInstances: boolean) =>
+    `Se libera ${size} del pool. ${hasInstances ? 'Las instancias creadas con ella no cambian; ' : ''}la próxima instancia que la use la volverá a descargar.`,
+  deleteImage: 'Eliminar imagen',
+  readFailed: 'No se pudieron leer las imágenes.',
+  pulled: (reference: string) => `Imagen ${reference} descargada.`,
+  pullFailed: 'No se pudo descargar la imagen.',
+  deleted: (name: string) => `Imagen ${name} eliminada.`,
+  deleteFailed: 'No se pudo eliminar la imagen.',
+};
+
+export const en: typeof es = {
+  title: 'Images',
+  pullHeading: 'Pull an image',
+  pullTip: 'It does not expire like the cache: it stays until you delete it, and Incus keeps it up to date.',
+  pulling: 'Pulling…',
+  lastUsed: 'Last used',
+  instancesMade: 'Instances created',
+  actions: 'Actions',
+  pulledBadge: 'pulled',
+  none: 'none',
+  empty: 'No images.',
+  pages: 'Image pages',
+  deleteHeading: (name) => `Delete image ${name}`,
+  deleteExplain: (size, hasInstances) =>
+    `Frees ${size} in the pool. ${hasInstances ? 'The instances created from it do not change; ' : ''}the next instance that uses it will download it again.`,
+  deleteImage: 'Delete image',
+  readFailed: 'Could not read the images.',
+  pulled: (reference) => `Image ${reference} pulled.`,
+  pullFailed: 'Could not pull the image.',
+  deleted: (name) => `Image ${name} deleted.`,
+  deleteFailed: 'Could not delete the image.',
+};

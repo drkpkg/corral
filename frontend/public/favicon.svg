@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <style>
+    .enclosure { stroke: #0f2747 } .top { fill: #1f4470 } .left { fill: #0f2747 } .right { fill: #163660 }
+    @media (prefers-color-scheme: dark) {
+      .enclosure { stroke: #ffffff } .top { fill: #ffffff } .left { fill: #c9d6e6 } .right { fill: #e5e8ed }
+    }
+  </style>
+  <mask id="gap"><rect width="64" height="64" fill="#fff"/><path d="M51.4 17.3 35.9 8.4 17.7 18.9v21l18.2 10.5 15.5-8.9" fill="none" stroke="#000" stroke-width="10"/></mask>
+  <path class="enclosure" d="M29.5 12.6 11.3 23.1v21l18.2 10.5 9.1-5.2" fill="none" stroke-width="9" mask="url(#gap)"/>
+  <path d="M51.4 17.3 35.9 8.4 17.7 18.9v21l18.2 10.5 15.5-8.9" fill="none" stroke="#ff6a00" stroke-width="7"/>
+  <path class="top" d="M37 20l8.7 5-8.7 5-8.7-5z"/>
+  <path class="left" d="M28.3 25l8.7 5v10l-8.7-5z"/>
+  <path class="right" d="M45.7 25 37 30v10l8.7-5z"/>
+</svg>

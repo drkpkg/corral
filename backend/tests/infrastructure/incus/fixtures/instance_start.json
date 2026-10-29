@@ -1,0 +1,30 @@
+{
+  "body": {
+    "error": "",
+    "error_code": 0,
+    "metadata": {
+      "class": "task",
+      "created_at": "2026-10-12T21:34:31.191515054Z",
+      "description": "Starting instance",
+      "err": "",
+      "id": "03cbf11f-b1ad-419f-a376-f8febf64408b",
+      "location": "corral-lab-2",
+      "may_cancel": false,
+      "metadata": {},
+      "resources": {
+        "instances": [
+          "/1.0/instances/fx-web"
+        ]
+      },
+      "status": "Running",
+      "status_code": 103,
+      "updated_at": "2026-10-12T21:34:31.191515054Z"
+    },
+    "operation": "/1.0/operations/03cbf11f-b1ad-419f-a376-f8febf64408b",
+    "status": "Operation created",
+    "status_code": 100,
+    "type": "async"
+  },
+  "etag": null,
+  "http_status": 202
+}

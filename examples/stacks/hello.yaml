@@ -1,0 +1,23 @@
+# The smallest stack with a route: a web server published by the member's ingress (ADR 0007) at
+# https://hello.${cluster.domain}:9443 (the cluster's ingress ports). Enable the ingress on the
+# member first: `corral ingress enable <member>`, then plan and apply it.
+apiVersion: corral/v1
+kind: Stack
+metadata:
+  name: hello
+  project: default
+  description: A web page behind the ingress
+spec:
+  placement: {group: default}
+  services:
+    web:
+      image: {oci: docker.io/library/nginx:1.27}
+      resources: {cpu: 1, memory: 128MiB, disk: 2GiB}
+      files:
+        - path: /usr/share/nginx/html/index.html
+          content: |
+            <p>hello from ${stack.name} on ${stack.member}</p>
+      routes:
+        - {host: "hello.${cluster.domain}", port: 80}
+      probes:
+        ready: {http: {port: 80, path: /, expect: 200}, timeout: 60s}

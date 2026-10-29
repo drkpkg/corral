@@ -1,0 +1,273 @@
+# HELP incus_boot_time_seconds The unix epoch at the time of the instance start.
+# TYPE incus_boot_time_seconds counter
+incus_boot_time_seconds{name="mon-oci",project="default",type="container"} 1.791868667e+09
+incus_boot_time_seconds{name="mon-probe",project="default",type="container"} 1.791868664e+09
+# HELP incus_cpu_seconds_total The total number of CPU time used in seconds.
+# TYPE incus_cpu_seconds_total counter
+incus_cpu_seconds_total{cpu="0",mode="system",name="mon-oci",project="default",type="container"} 0.124482
+incus_cpu_seconds_total{cpu="0",mode="user",name="mon-oci",project="default",type="container"} 0.045239
+incus_cpu_seconds_total{cpu="0",mode="system",name="mon-probe",project="default",type="container"} 0.668756
+incus_cpu_seconds_total{cpu="0",mode="user",name="mon-probe",project="default",type="container"} 0.517733
+# HELP incus_cpu_effective_total The total number of effective CPUs.
+# TYPE incus_cpu_effective_total gauge
+incus_cpu_effective_total{name="mon-oci",project="default",type="container"} 4
+incus_cpu_effective_total{name="mon-probe",project="default",type="container"} 1
+# HELP incus_disk_read_bytes_total The total number of bytes read.
+# TYPE incus_disk_read_bytes_total counter
+incus_disk_read_bytes_total{device="sda",name="mon-oci",project="default",type="container"} 1.2869632e+07
+incus_disk_read_bytes_total{device="loop0",name="mon-oci",project="default",type="container"} 0
+incus_disk_read_bytes_total{device="sda",name="mon-probe",project="default",type="container"} 8.0093184e+07
+incus_disk_read_bytes_total{device="loop0",name="mon-probe",project="default",type="container"} 0
+# HELP incus_disk_reads_completed_total The total number of completed reads.
+# TYPE incus_disk_reads_completed_total counter
+incus_disk_reads_completed_total{device="sda",name="mon-oci",project="default",type="container"} 69
+incus_disk_reads_completed_total{device="loop0",name="mon-oci",project="default",type="container"} 0
+incus_disk_reads_completed_total{device="sda",name="mon-probe",project="default",type="container"} 358
+incus_disk_reads_completed_total{device="loop0",name="mon-probe",project="default",type="container"} 0
+# HELP incus_disk_written_bytes_total The total number of bytes written.
+# TYPE incus_disk_written_bytes_total counter
+incus_disk_written_bytes_total{device="sda",name="mon-oci",project="default",type="container"} 0
+incus_disk_written_bytes_total{device="loop0",name="mon-oci",project="default",type="container"} 0
+incus_disk_written_bytes_total{device="sda",name="mon-probe",project="default",type="container"} 1.1137024e+07
+incus_disk_written_bytes_total{device="loop0",name="mon-probe",project="default",type="container"} 0
+# HELP incus_disk_writes_completed_total The total number of completed writes.
+# TYPE incus_disk_writes_completed_total counter
+incus_disk_writes_completed_total{device="sda",name="mon-oci",project="default",type="container"} 0
+incus_disk_writes_completed_total{device="loop0",name="mon-oci",project="default",type="container"} 0
+incus_disk_writes_completed_total{device="sda",name="mon-probe",project="default",type="container"} 282
+incus_disk_writes_completed_total{device="loop0",name="mon-probe",project="default",type="container"} 0
+# HELP incus_memory_Active_anon_bytes The amount of anonymous memory on active LRU list.
+# TYPE incus_memory_Active_anon_bytes gauge
+incus_memory_Active_anon_bytes{name="mon-oci",project="default",type="container"} 3.649536e+06
+incus_memory_Active_anon_bytes{name="mon-probe",project="default",type="container"} 1.40288e+07
+# HELP incus_memory_Active_file_bytes The amount of file-backed memory on active LRU list.
+# TYPE incus_memory_Active_file_bytes gauge
+incus_memory_Active_file_bytes{name="mon-oci",project="default",type="container"} 1.2324864e+07
+incus_memory_Active_file_bytes{name="mon-probe",project="default",type="container"} 8.6585344e+07
+# HELP incus_memory_Active_bytes The amount of memory on active LRU list.
+# TYPE incus_memory_Active_bytes gauge
+incus_memory_Active_bytes{name="mon-oci",project="default",type="container"} 1.59744e+07
+incus_memory_Active_bytes{name="mon-probe",project="default",type="container"} 1.00614144e+08
+# HELP incus_memory_Cached_bytes The amount of cached memory.
+# TYPE incus_memory_Cached_bytes gauge
+incus_memory_Cached_bytes{name="mon-oci",project="default",type="container"} 1.3029376e+07
+incus_memory_Cached_bytes{name="mon-probe",project="default",type="container"} 9.1082752e+07
+# HELP incus_memory_Dirty_bytes The amount of memory waiting to get written back to the disk.
+# TYPE incus_memory_Dirty_bytes gauge
+incus_memory_Dirty_bytes{name="mon-oci",project="default",type="container"} 4096
+incus_memory_Dirty_bytes{name="mon-probe",project="default",type="container"} 4.153344e+06
+# HELP incus_memory_Inactive_anon_bytes The amount of anonymous memory on inactive LRU list.
+# TYPE incus_memory_Inactive_anon_bytes gauge
+incus_memory_Inactive_anon_bytes{name="mon-oci",project="default",type="container"} 0
+incus_memory_Inactive_anon_bytes{name="mon-probe",project="default",type="container"} 0
+# HELP incus_memory_Inactive_file_bytes The amount of file-backed memory on inactive LRU list.
+# TYPE incus_memory_Inactive_file_bytes gauge
+incus_memory_Inactive_file_bytes{name="mon-oci",project="default",type="container"} 696320
+incus_memory_Inactive_file_bytes{name="mon-probe",project="default",type="container"} 4.427776e+06
+# HELP incus_memory_Inactive_bytes The amount of memory on inactive LRU list.
+# TYPE incus_memory_Inactive_bytes gauge
+incus_memory_Inactive_bytes{name="mon-oci",project="default",type="container"} 696320
+incus_memory_Inactive_bytes{name="mon-probe",project="default",type="container"} 4.427776e+06
+# HELP incus_memory_Mapped_bytes The amount of mapped memory.
+# TYPE incus_memory_Mapped_bytes gauge
+incus_memory_Mapped_bytes{name="mon-oci",project="default",type="container"} 6.610944e+06
+incus_memory_Mapped_bytes{name="mon-probe",project="default",type="container"} 2.9638656e+07
+# HELP incus_memory_MemAvailable_bytes The amount of available memory.
+# TYPE incus_memory_MemAvailable_bytes gauge
+incus_memory_MemAvailable_bytes{name="mon-oci",project="default",type="container"} 8.047838432e+09
+incus_memory_MemAvailable_bytes{name="mon-probe",project="default",type="container"} 2.43970048e+08
+# HELP incus_memory_MemFree_bytes The amount of free memory.
+# TYPE incus_memory_MemFree_bytes gauge
+incus_memory_MemFree_bytes{name="mon-oci",project="default",type="container"} 8.034809056e+09
+incus_memory_MemFree_bytes{name="mon-probe",project="default",type="container"} 1.52887296e+08
+# HELP incus_memory_MemTotal_bytes The amount of used memory.
+# TYPE incus_memory_MemTotal_bytes gauge
+incus_memory_MemTotal_bytes{name="mon-oci",project="default",type="container"} 8.053196e+09
+incus_memory_MemTotal_bytes{name="mon-probe",project="default",type="container"} 2.68435456e+08
+# HELP incus_memory_Shmem_bytes The amount of cached filesystem data that is swap-backed.
+# TYPE incus_memory_Shmem_bytes gauge
+incus_memory_Shmem_bytes{name="mon-oci",project="default",type="container"} 8192
+incus_memory_Shmem_bytes{name="mon-probe",project="default",type="container"} 106496
+# HELP incus_memory_Swap_bytes The amount of used swap memory.
+# TYPE incus_memory_Swap_bytes gauge
+incus_memory_Swap_bytes{name="mon-oci",project="default",type="container"} 0
+incus_memory_Swap_bytes{name="mon-probe",project="default",type="container"} 0
+# HELP incus_memory_Unevictable_bytes The amount of unevictable memory.
+# TYPE incus_memory_Unevictable_bytes gauge
+incus_memory_Unevictable_bytes{name="mon-oci",project="default",type="container"} 0
+incus_memory_Unevictable_bytes{name="mon-probe",project="default",type="container"} 0
+# HELP incus_memory_Writeback_bytes The amount of memory queued for syncing to disk.
+# TYPE incus_memory_Writeback_bytes gauge
+incus_memory_Writeback_bytes{name="mon-oci",project="default",type="container"} 0
+incus_memory_Writeback_bytes{name="mon-probe",project="default",type="container"} 0
+# HELP incus_memory_OOM_kills_total The number of out of memory kills.
+# TYPE incus_memory_OOM_kills_total counter
+incus_memory_OOM_kills_total{name="mon-oci",project="default",type="container"} 0
+incus_memory_OOM_kills_total{name="mon-probe",project="default",type="container"} 0
+# HELP incus_network_receive_bytes_total The amount of received bytes on a given interface.
+# TYPE incus_network_receive_bytes_total counter
+incus_network_receive_bytes_total{device="eth0",name="mon-oci",project="default",type="container"} 796
+incus_network_receive_bytes_total{device="lo",name="mon-oci",project="default",type="container"} 0
+incus_network_receive_bytes_total{device="lo",name="mon-probe",project="default",type="container"} 0
+incus_network_receive_bytes_total{device="eth0",name="mon-probe",project="default",type="container"} 1922
+# HELP incus_network_receive_drop_total The amount of received dropped bytes on a given interface.
+# TYPE incus_network_receive_drop_total counter
+incus_network_receive_drop_total{device="eth0",name="mon-oci",project="default",type="container"} 0
+incus_network_receive_drop_total{device="lo",name="mon-oci",project="default",type="container"} 0
+incus_network_receive_drop_total{device="lo",name="mon-probe",project="default",type="container"} 0
+incus_network_receive_drop_total{device="eth0",name="mon-probe",project="default",type="container"} 0
+# HELP incus_network_receive_errs_total The amount of received errors on a given interface.
+# TYPE incus_network_receive_errs_total counter
+incus_network_receive_errs_total{device="eth0",name="mon-oci",project="default",type="container"} 0
+incus_network_receive_errs_total{device="lo",name="mon-oci",project="default",type="container"} 0
+incus_network_receive_errs_total{device="lo",name="mon-probe",project="default",type="container"} 0
+incus_network_receive_errs_total{device="eth0",name="mon-probe",project="default",type="container"} 0
+# HELP incus_network_receive_packets_total The amount of received packets on a given interface.
+# TYPE incus_network_receive_packets_total counter
+incus_network_receive_packets_total{device="eth0",name="mon-oci",project="default",type="container"} 4
+incus_network_receive_packets_total{device="lo",name="mon-oci",project="default",type="container"} 0
+incus_network_receive_packets_total{device="lo",name="mon-probe",project="default",type="container"} 0
+incus_network_receive_packets_total{device="eth0",name="mon-probe",project="default",type="container"} 13
+# HELP incus_network_transmit_bytes_total The amount of transmitted bytes on a given interface.
+# TYPE incus_network_transmit_bytes_total counter
+incus_network_transmit_bytes_total{device="eth0",name="mon-oci",project="default",type="container"} 1568
+incus_network_transmit_bytes_total{device="lo",name="mon-oci",project="default",type="container"} 0
+incus_network_transmit_bytes_total{device="lo",name="mon-probe",project="default",type="container"} 0
+incus_network_transmit_bytes_total{device="eth0",name="mon-probe",project="default",type="container"} 1737
+# HELP incus_network_transmit_drop_total The amount of transmitted dropped bytes on a given interface.
+# TYPE incus_network_transmit_drop_total counter
+incus_network_transmit_drop_total{device="eth0",name="mon-oci",project="default",type="container"} 0
+incus_network_transmit_drop_total{device="lo",name="mon-oci",project="default",type="container"} 0
+incus_network_transmit_drop_total{device="lo",name="mon-probe",project="default",type="container"} 0
+incus_network_transmit_drop_total{device="eth0",name="mon-probe",project="default",type="container"} 0
+# HELP incus_network_transmit_errs_total The amount of transmitted errors on a given interface.
+# TYPE incus_network_transmit_errs_total counter
+incus_network_transmit_errs_total{device="eth0",name="mon-oci",project="default",type="container"} 0
+incus_network_transmit_errs_total{device="lo",name="mon-oci",project="default",type="container"} 0
+incus_network_transmit_errs_total{device="lo",name="mon-probe",project="default",type="container"} 0
+incus_network_transmit_errs_total{device="eth0",name="mon-probe",project="default",type="container"} 0
+# HELP incus_network_transmit_packets_total The amount of transmitted packets on a given interface.
+# TYPE incus_network_transmit_packets_total counter
+incus_network_transmit_packets_total{device="eth0",name="mon-oci",project="default",type="container"} 12
+incus_network_transmit_packets_total{device="lo",name="mon-oci",project="default",type="container"} 0
+incus_network_transmit_packets_total{device="lo",name="mon-probe",project="default",type="container"} 0
+incus_network_transmit_packets_total{device="eth0",name="mon-probe",project="default",type="container"} 19
+# HELP incus_procs_total The number of running processes.
+# TYPE incus_procs_total gauge
+incus_procs_total{name="mon-oci",project="default",type="container"} 6
+incus_procs_total{name="mon-probe",project="default",type="container"} 14
+# HELP incus_time_seconds The current unix epoch.
+# TYPE incus_time_seconds counter
+incus_time_seconds{name="mon-oci",project="default",type="container"} 1.791868678e+09
+incus_time_seconds{name="mon-probe",project="default",type="container"} 1.791868678e+09
+# HELP incus_operations_total The number of running operations
+# TYPE incus_operations_total counter
+incus_operations_total 0
+# HELP incus_warnings_total The number of active warnings.
+# TYPE incus_warnings_total counter
+incus_warnings_total 0
+# HELP incus_uptime_seconds The daemon uptime in seconds.
+# TYPE incus_uptime_seconds counter
+incus_uptime_seconds 13601.307782401
+# HELP incus_project_resources_total Current resource count in a project.
+# TYPE incus_project_resources_total gauge
+incus_project_resources_total{project="default",resource="containers"} 2
+incus_project_resources_total{project="default",resource="virtual-machines"} 0
+incus_project_resources_total{project="default",resource="images"} 4
+incus_project_resources_total{project="default",resource="profiles"} 1
+incus_project_resources_total{project="default",resource="networks"} 1
+incus_project_resources_total{project="default",resource="storage-volumes"} 0
+# HELP incus_storage_pool_used_bytes The used space in bytes on a storage pool.
+# TYPE incus_storage_pool_used_bytes gauge
+incus_storage_pool_used_bytes{driver="btrfs",pool="corral"} 1.203335168e+09
+# HELP incus_storage_pool_size_bytes The total space in bytes on a storage pool.
+# TYPE incus_storage_pool_size_bytes gauge
+incus_storage_pool_size_bytes{driver="btrfs",pool="corral"} 1.7179869184e+10
+# HELP incus_go_goroutines Number of goroutines that currently exist.
+# TYPE incus_go_goroutines gauge
+incus_go_goroutines 40
+# HELP incus_go_alloc_bytes Number of bytes allocated and still in use.
+# TYPE incus_go_alloc_bytes gauge
+incus_go_alloc_bytes 1.772024e+07
+# HELP incus_go_alloc_bytes_total Total number of bytes allocated, even if freed.
+# TYPE incus_go_alloc_bytes_total counter
+incus_go_alloc_bytes_total 5.343095112e+09
+# HELP incus_go_sys_bytes Number of bytes obtained from system.
+# TYPE incus_go_sys_bytes gauge
+incus_go_sys_bytes 8.7113764e+07
+# HELP incus_go_lookups_total Total number of pointer lookups.
+# TYPE incus_go_lookups_total counter
+incus_go_lookups_total 0
+# HELP incus_go_mallocs_total Total number of mallocs.
+# TYPE incus_go_mallocs_total counter
+incus_go_mallocs_total 1.5100409e+07
+# HELP incus_go_frees_total Total number of frees.
+# TYPE incus_go_frees_total counter
+incus_go_frees_total 1.4963084e+07
+# HELP incus_go_heap_alloc_bytes Number of heap bytes allocated and still in use.
+# TYPE incus_go_heap_alloc_bytes gauge
+incus_go_heap_alloc_bytes 1.772024e+07
+# HELP incus_go_heap_sys_bytes Number of heap bytes obtained from system.
+# TYPE incus_go_heap_sys_bytes gauge
+incus_go_heap_sys_bytes 7.8020608e+07
+# HELP incus_go_heap_idle_bytes Number of heap bytes waiting to be used.
+# TYPE incus_go_heap_idle_bytes gauge
+incus_go_heap_idle_bytes 5.5771136e+07
+# HELP incus_go_heap_inuse_bytes Number of heap bytes that are in use.
+# TYPE incus_go_heap_inuse_bytes gauge
+incus_go_heap_inuse_bytes 2.2249472e+07
+# HELP incus_go_heap_released_bytes Number of heap bytes released to OS.
+# TYPE incus_go_heap_released_bytes gauge
+incus_go_heap_released_bytes 4.825088e+07
+# HELP incus_go_heap_objects Number of allocated objects.
+# TYPE incus_go_heap_objects gauge
+incus_go_heap_objects 137325
+# HELP incus_go_stack_inuse_bytes Number of bytes in use by the stack allocator.
+# TYPE incus_go_stack_inuse_bytes gauge
+incus_go_stack_inuse_bytes 1.671168e+06
+# HELP incus_go_stack_sys_bytes Number of bytes obtained from system for stack allocator.
+# TYPE incus_go_stack_sys_bytes gauge
+incus_go_stack_sys_bytes 1.671168e+06
+# HELP incus_go_mspan_inuse_bytes Number of bytes in use by mspan structures.
+# TYPE incus_go_mspan_inuse_bytes gauge
+incus_go_mspan_inuse_bytes 333280
+# HELP incus_go_mspan_sys_bytes Number of bytes used for mspan structures obtained from system.
+# TYPE incus_go_mspan_sys_bytes gauge
+incus_go_mspan_sys_bytes 489600
+# HELP incus_go_mcache_inuse_bytes Number of bytes in use by mcache structures.
+# TYPE incus_go_mcache_inuse_bytes gauge
+incus_go_mcache_inuse_bytes 9184
+# HELP incus_go_mcache_sys_bytes Number of bytes used for mcache structures obtained from system.
+# TYPE incus_go_mcache_sys_bytes gauge
+incus_go_mcache_sys_bytes 16072
+# HELP incus_go_buck_hash_sys_bytes Number of bytes used by the profiling bucket hash table.
+# TYPE incus_go_buck_hash_sys_bytes gauge
+incus_go_buck_hash_sys_bytes 1.846285e+06
+# HELP incus_go_gc_sys_bytes Number of bytes used for garbage collection system metadata.
+# TYPE incus_go_gc_sys_bytes gauge
+incus_go_gc_sys_bytes 4.283648e+06
+# HELP incus_go_other_sys_bytes Number of bytes used for other system allocations.
+# TYPE incus_go_other_sys_bytes gauge
+incus_go_other_sys_bytes 786383
+# HELP incus_go_next_gc_bytes Number of heap bytes when next garbage collection will take place.
+# TYPE incus_go_next_gc_bytes gauge
+incus_go_next_gc_bytes 2.713037e+07
+# HELP incus_cluster_member Information about a cluster member.
+# TYPE incus_cluster_member gauge
+incus_cluster_member{architecture="x86_64",failure_domain="default",member="corral-lab-1"} 1
+# HELP incus_cluster_member_status Whether a cluster member is in a given status.
+# TYPE incus_cluster_member_status gauge
+incus_cluster_member_status{member="corral-lab-1",status="online"} 1
+incus_cluster_member_status{member="corral-lab-1",status="offline"} 0
+incus_cluster_member_status{member="corral-lab-1",status="blocked"} 0
+incus_cluster_member_status{member="corral-lab-1",status="evacuated"} 0
+incus_cluster_member_status{member="corral-lab-1",status="evacuating"} 0
+incus_cluster_member_status{member="corral-lab-1",status="restoring"} 0
+# HELP incus_cluster_member_role Whether a cluster member holds a given role.
+# TYPE incus_cluster_member_role gauge
+incus_cluster_member_role{member="corral-lab-1",role="database-leader"} 1
+incus_cluster_member_role{member="corral-lab-1",role="database"} 1
+# HELP incus_cluster_member_group Whether a cluster member belongs to a given group.
+# TYPE incus_cluster_member_group gauge
+incus_cluster_member_group{group="default",member="corral-lab-1"} 1
+# EOF

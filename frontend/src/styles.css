@@ -1,0 +1,417 @@
+/* Global styles and the design tokens: Corral Design System v2.1 (docs/design.md). Every
+   colour, size, radius and shadow a template names is one of these tokens
+   (make check-frontend-styles). */
+
+@import "tailwindcss";
+
+/* Self-hosted, so the panel keeps its typography on a LAN without internet and makes no
+   third-party request. */
+@import "@fontsource-variable/ibm-plex-sans";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
+
+@theme {
+  /* Corral Design System v2.1 (docs/design.md). Two layers: the primitives are written once,
+     here, as the values of the semantic tokens; components name only the semantic ones. */
+
+  /* Typography: IBM Plex Sans for words, IBM Plex Mono for machine values (names, keys,
+     addresses, sizes in tables). Figures are always tabular. */
+  --font-sans: "IBM Plex Sans Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", monospace;
+
+  --text-meta: 0.75rem;          /* 12/16 · meta, labels, badges */
+  --text-meta--line-height: 1rem;
+  --text-small: 0.8125rem;       /* 13/20 · table cells, descriptions, code */
+  --text-small--line-height: 1.25rem;
+  --text-body: 0.875rem;         /* 14/20 · body */
+  --text-body--line-height: 1.25rem;
+  --text-section: 1.125rem;      /* 18/26 · 600 · section titles */
+  --text-section--line-height: 1.625rem;
+  --text-section--font-weight: 600;
+  --text-metric: 1.5rem;         /* 24/32 · 600 · tabular · metric values */
+  --text-metric--line-height: 2rem;
+  --text-metric--font-weight: 600;
+  --text-title: 1.75rem;         /* 28/36 · 600 · view titles */
+  --text-title--line-height: 2.25rem;
+  --text-title--font-weight: 600;
+
+  /* Surfaces and lines (slate) */
+  --color-canvas: #f4f7fb;       /* slate-50: bg-canvas */
+  --color-surface: #ffffff;      /* slate-0: bg-surface */
+  --color-sunken: #eef2f7;       /* slate-100: table headers, wells, skeletons */
+  --color-line: #d9e2ed;         /* slate-200: border-default */
+  --color-line-soft: #eef2f7;    /* slate-100: dividers inside cards and tables */
+  --color-line-strong: #8a9ab2;  /* slate-400: dashed "no data", disabled */
+  --color-inverse: #172b46;      /* tooltips */
+  --color-on-inverse: #ffffff;
+
+  /* Text */
+  --color-ink: #172b46;          /* slate-900: text-primary, 13.3:1 on canvas */
+  --color-ink-soft: #4a5b73;     /* slate-700: table headers, strong secondary */
+  --color-muted: #56698a;        /* slate-500: text-secondary, 5.2:1 on canvas */
+  --color-faint: #8a9ab2;        /* slate-400: disabled text only */
+
+  /* Action and brand (blue) */
+  --color-accent: #1769d2;       /* blue-600: action-primary, links, selection, focus */
+  --color-accent-strong: #1455aa;/* blue-700: hover / pressed */
+  --color-accent-soft: #eef4fc;  /* blue-50: selected row, chips */
+  --color-accent-border: #bcd4f3;
+  --color-on-accent: #ffffff;
+  --color-brand: #0f2747;        /* navy-900: brand, navigation, the mark's back C */
+  --color-brand-mid: #163660;    /* navy-800: the mark's container, right face */
+  --color-brand-strong: #1f4470; /* navy-700: active navigation item, the container's top */
+  --color-mark: #ff6a00;         /* the mark's enclosure and the active item's icon only:
+                                    3.4:1 on brand-strong, never text */
+  --color-on-brand: #ffffff;
+  --color-on-brand-muted: #c9d6e6;
+
+  /* Status: each has -fg (the bare name), -bg and -border, all AA on their bg */
+  --color-success: #11703e;
+  --color-success-bg: #e7f7ee;
+  --color-success-border: #b5e2c8;
+  --color-warning: #8f5100;
+  --color-warning-bg: #fff3d9;
+  --color-warning-border: #f2d49a;
+  --color-danger: #b42d35;
+  --color-danger-bg: #fcebec;
+  --color-danger-border: #f2c2c5;
+  --color-info: #1f5fad;
+  --color-info-bg: #e8f1fc;
+  --color-info-border: #bcd4f3;
+  --color-neutral: #4a5b73;
+  --color-neutral-bg: #eef2f7;
+  --color-neutral-border: #d9e2ed;
+  /* "Sin datos": corral got no answer. Never the neutral "stopped", never an error. */
+  --color-unknown: #4a5b73;
+  --color-unknown-bg: #ffffff;
+  --color-unknown-border: #8a9ab2;
+
+  /* Data series. Network received and sent are two hues (validated as a pair: dataviz
+     validate_palette.js, light), mirrored about a baseline (net-chart.component.ts). */
+  --color-chart-cpu: #1769d2;
+  --color-chart-memory: #8254d8;
+  --color-chart-storage: #0b7c83;
+  --color-chart-net: #c2610c;     /* received */
+  --color-chart-net-tx: #5b5fc7;  /* sent */
+
+  /* Shape and elevation */
+  --radius-control: 4px;         /* radius-sm: controls, badges */
+  --radius-card: 8px;            /* radius-md: cards */
+  --radius-panel: 12px;          /* radius-lg: panels, dialogs */
+
+  --shadow-raised: 0 4px 12px rgb(23 43 70 / 0.10);    /* elev-2: menus, tooltips, toasts */
+  --shadow-dialog: 0 16px 40px rgb(23 43 70 / 0.18);   /* elev-3: dialogs */
+}
+
+@layer base {
+  html {
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: var(--text-body);
+    line-height: var(--text-body--line-height);
+    font-variant-numeric: tabular-nums;
+    font-optical-sizing: auto;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  code,
+  kbd,
+  samp,
+  pre {
+    font-family: var(--font-mono);
+    font-size: var(--text-small);
+  }
+
+  /* One focus treatment for the whole panel. */
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  summary:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+    border-radius: var(--radius-control);
+  }
+
+  input[type="checkbox"],
+  input[type="radio"] {
+    accent-color: var(--color-accent);
+  }
+}
+
+/* The status pill's dot while something is in flight. Here, not in a component: component
+   styles are <style> elements Angular injects at runtime, which the panel's Content Security
+   Policy does not allow (style-src 'self'). */
+@keyframes corral-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.corral-dot-running {
+  animation: corral-pulse 1.6s ease-in-out infinite;
+}
+
+/* iOS Safari zooms into any field under 16px. */
+@media (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+/* Phone width: a table becomes a list. Each cell carries its column's name in `data-label`,
+   written by the table directive from the header row; the first cell is the row's title. */
+@media (max-width: 639.98px) {
+  table[data-stack] {
+    display: block;
+    min-width: 0;
+  }
+
+  table[data-stack] > thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  table[data-stack] > tbody {
+    display: block;
+  }
+
+  table[data-stack] > tbody > tr {
+    display: block;
+    padding: 0.75rem 1rem;
+    border-top: 1px solid var(--color-line);
+  }
+
+  table[data-stack] > tbody > tr:first-child {
+    border-top: 0;
+  }
+
+  table[data-stack] > tbody > tr > td {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.125rem 0;
+    border: 0;
+    text-align: right;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  table[data-stack] > tbody > tr > td::before {
+    content: attr(data-label);
+    flex-shrink: 0;
+    max-width: 45%;
+    text-align: left;
+    font-size: var(--text-meta);
+    line-height: var(--text-meta--line-height);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--color-muted);
+  }
+
+  table[data-stack] > tbody > tr > td:first-child,
+  table[data-stack] > tbody > tr > td[colspan] {
+    display: block;
+    padding-bottom: 0.25rem;
+    text-align: left;
+    color: var(--color-ink);
+    font-weight: 500;
+  }
+
+  table[data-stack] > tbody > tr > td:first-child::before,
+  table[data-stack] > tbody > tr > td[colspan]::before,
+  table[data-stack] > tbody > tr > td[data-label=""]::before {
+    content: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* corral-tip's floating text. Fixed, so a table's overflow-x container cannot clip it; the
+   component sets left/top from its trigger. */
+.corral-tooltip {
+  position: fixed;
+  z-index: 70;
+  max-width: min(16rem, calc(100vw - 1rem));
+  transform: translate(-50%, calc(-100% - 0.375rem));
+  padding: 0.375rem 0.5rem;
+  border-radius: var(--radius-control);
+  background-color: var(--color-inverse);
+  color: var(--color-on-inverse);
+  box-shadow: var(--shadow-raised);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+  text-align: left;
+  white-space: normal;
+}
+
+.corral-tooltip-below {
+  transform: translate(-50%, 0.375rem);
+}
+
+/* A transitional status's open ring, turning (docs/design.md, "Estados"). Here, not in a
+   component: the panel's CSP allows no component styles. */
+@keyframes corral-spin {
+  to { transform: rotate(360deg); }
+}
+
+.corral-spin {
+  animation: corral-spin 1s linear infinite;
+  transform-origin: 50% 50%;
+  transform-box: fill-box;
+}
+
+/* Loading placeholders pulse; with prefers-reduced-motion they hold still (below). */
+@keyframes corral-skeleton {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+.corral-skeleton {
+  animation: corral-skeleton 1.4s ease-in-out infinite;
+}
+
+/* "Sin datos" and "sin límite" bars: stripes, never an empty bar that reads as 0. */
+.corral-no-data {
+  background: repeating-linear-gradient(90deg, var(--color-sunken) 0 6px, var(--color-surface) 6px 10px);
+}
+
+/* corral-code-editor (CodeMirror 6). The editor lives in a shadow root that links this
+   stylesheet, so these rules reach it; CodeMirror's own rules are adopted into that root after
+   this sheet, and these selectors carry one class more than its theme's, so the tokens win.
+   Highlighting is classHighlighter's `tok-*` classes. */
+.corral-code-root {
+  display: flex;
+  flex-direction: column;
+  min-height: inherit;
+  max-height: inherit;
+}
+
+.corral-code-root .cm-editor {
+  flex: 1 1 auto;
+  min-height: inherit;
+  max-height: inherit;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-control);
+  background-color: var(--color-surface);
+  color: var(--color-ink);
+}
+
+.corral-code-root .cm-editor.cm-focused {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.corral-code-root .cm-editor .cm-scroller {
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  line-height: 1.25rem;
+}
+
+.corral-code-root .cm-editor .cm-gutters {
+  border-right: 1px solid var(--color-line-soft);
+  border-top-left-radius: var(--radius-control);
+  border-bottom-left-radius: var(--radius-control);
+  background-color: var(--color-sunken);
+  color: var(--color-faint);
+}
+
+.corral-code-root .cm-editor .cm-activeLine {
+  background-color: var(--color-accent-soft);
+}
+
+.corral-code-root .cm-editor .cm-activeLineGutter {
+  background-color: var(--color-line);
+  color: var(--color-ink-soft);
+}
+
+.corral-code-root .cm-editor .cm-content {
+  caret-color: var(--color-ink);
+}
+
+.corral-code-root .cm-editor .cm-cursor {
+  border-left-color: var(--color-ink);
+}
+
+.corral-code-root .cm-editor.cm-focused .cm-selectionBackground,
+.corral-code-root .cm-editor .cm-selectionBackground,
+.corral-code-root .cm-editor .cm-content ::selection {
+  background-color: var(--color-accent-border);
+}
+
+.corral-code-root .cm-editor .cm-matchingBracket {
+  background-color: var(--color-accent-border);
+  outline: none;
+}
+
+.corral-code-root .cm-editor .cm-tooltip {
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-control);
+  background-color: var(--color-surface);
+  color: var(--color-ink);
+  box-shadow: var(--shadow-raised);
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+}
+
+.corral-code-root .cm-editor .cm-tooltip-autocomplete > ul > li {
+  padding: 0.125rem 0.5rem;
+}
+
+.corral-code-root .cm-editor .cm-tooltip-autocomplete > ul > li[aria-selected] {
+  background-color: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.corral-code-root .cm-editor .cm-completionDetail {
+  margin-left: 0.75rem;
+  font-style: normal;
+  color: var(--color-muted);
+}
+
+.corral-code-root .cm-editor li[aria-selected] .cm-completionDetail {
+  color: var(--color-on-accent);
+}
+
+.corral-code-root .cm-editor .cm-tooltip.cm-completionInfo {
+  max-width: 24rem;
+  padding: 0.375rem 0.5rem;
+  font-family: var(--font-sans);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+}
+
+.corral-code-root .tok-propertyName { color: var(--color-accent-strong); }
+.corral-code-root .tok-string { color: var(--color-success); }
+.corral-code-root .tok-number,
+.corral-code-root .tok-bool,
+.corral-code-root .tok-atom,
+.corral-code-root .tok-null { color: var(--color-chart-memory); }
+.corral-code-root .tok-keyword,
+.corral-code-root .tok-meta,
+.corral-code-root .tok-labelName { color: var(--color-chart-net); }
+.corral-code-root .tok-comment { color: var(--color-muted); font-style: italic; }
+.corral-code-root .tok-punctuation,
+.corral-code-root .tok-operator { color: var(--color-ink-soft); }
+.corral-code-root .tok-invalid { color: var(--color-danger); }

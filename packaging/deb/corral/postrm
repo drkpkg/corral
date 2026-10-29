@@ -1,0 +1,12 @@
+#!/bin/sh
+# Removing the package keeps configuration and data. Purging removes /etc/corral, which holds
+# the keytab, the client key's encryption key and the panel certificate. It never drops the
+# database or touches Incus: those were set up by corral-setup, and stay until removed on purpose.
+set -e
+case "$1" in
+    purge)
+        rm -rf /etc/corral
+        ;;
+esac
+systemctl daemon-reload 2>/dev/null || true
+exit 0

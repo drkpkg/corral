@@ -1,0 +1,43 @@
+# The phase 2 lab stack (lab/check-stacks.sh): an OCI database with a volume and a generated
+# secret, an OCI web server with a file that names the database and a provided secret, and a
+# plain Incus image. Every probe kind runs once.
+apiVersion: corral/v1
+kind: Stack
+metadata:
+  name: lab-shop
+  project: default
+  description: phase 2 measurements
+spec:
+  placement: {group: default}
+  secrets:
+    db-password: {generate: {length: 32}}
+    greeting: {provided: true}
+  volumes:
+    pgdata: {size: 1GiB}
+  services:
+    db:
+      image: {oci: docker.io/library/postgres:16}
+      resources: {cpu: 1, memory: 512MiB, disk: 4GiB}
+      env:
+        POSTGRES_PASSWORD: {secret: db-password}
+        POSTGRES_DB: shop
+        PGDATA: /var/lib/postgresql/data/pgdata
+      mounts:
+        - {volume: pgdata, path: /var/lib/postgresql/data}
+      probes:
+        ready: {exec: [pg_isready, -U, postgres, -d, shop], timeout: 120s}
+    web:
+      image: {oci: docker.io/library/nginx:1.27}
+      resources: {cpu: 1, memory: 256MiB, disk: 2GiB}
+      files:
+        - path: /usr/share/nginx/html/index.html
+          content: |
+            <p>${secret:greeting} from ${stack.name} on ${stack.member}</p>
+            <p>database at ${services.db.host}</p>
+      probes:
+        ready: {http: {port: 80, path: /, expect: 200}, timeout: 60s}
+    tool:
+      image: {incus: images:debian/13}
+      resources: {cpu: 1, memory: 256MiB, disk: 2GiB}
+      probes:
+        ready: {exec: [test, -f, /etc/debian_version], timeout: 60s}

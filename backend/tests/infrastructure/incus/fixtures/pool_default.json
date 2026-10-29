@@ -1,0 +1,30 @@
+{
+  "body": {
+    "error": "",
+    "error_code": 0,
+    "metadata": {
+      "config": {
+        "source": "4d5bd349-63ce-4bbd-8edf-d03b2f0fdf93",
+        "volatile.initial_source": "/dev/sdb"
+      },
+      "description": "",
+      "driver": "btrfs",
+      "locations": [
+        "corral-lab-2"
+      ],
+      "name": "default",
+      "status": "Created",
+      "used_by": [
+        "/1.0/images/7aa4e23f890563997150382e8c6446c5eea76de86a9964a35ec7e2b60354c6ac?target=corral-lab-2",
+        "/1.0/profiles/default",
+        "/1.0/storage-pools/default/volumes/custom/b-data?project=team-b&target=corral-lab-2"
+      ]
+    },
+    "operation": "",
+    "status": "Success",
+    "status_code": 200,
+    "type": "sync"
+  },
+  "etag": "\"220ec642da72d371368f04548bdaf3708941c928e36d6cb9cb3a617a21bad9d9\"",
+  "http_status": 200
+}

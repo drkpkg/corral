@@ -1,0 +1,13 @@
+{
+  "body": {
+    "error": "Pool cannot be shrunk",
+    "error_code": 500,
+    "metadata": null,
+    "operation": "",
+    "status": "",
+    "status_code": 0,
+    "type": "error"
+  },
+  "etag": null,
+  "http_status": 500
+}

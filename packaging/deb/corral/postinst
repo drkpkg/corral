@@ -1,0 +1,29 @@
+#!/bin/sh
+# corral's postinst. It creates the system user and directories. It does not configure corral:
+# that is `corral-setup`, which asks before it changes anything (ADR 0010). On an upgrade of a
+# configured install, it applies migrations with the service stopped (docs/inherited-lessons.md,
+# rule 28), then starts it again.
+set -e
+
+case "$1" in
+    configure)
+        if ! getent passwd corral >/dev/null; then
+            adduser --system --group --home /var/lib/corral --no-create-home \
+                --shell /usr/sbin/nologin corral >/dev/null
+        fi
+        install -d -m 0750 -o root -g corral /etc/corral
+        install -d -m 0750 -o corral -g corral /var/lib/corral
+        if [ -f /etc/corral/corral.env ]; then
+            systemctl daemon-reload || true
+            systemctl stop corral-worker.service corral.service 2>/dev/null || true
+            /usr/sbin/corral-manage db upgrade
+            systemctl start corral.service
+            # The worker comes with phase 2: an install set up before it gets it enabled here.
+            systemctl enable corral-worker.service 2>/dev/null || true
+            systemctl start corral-worker.service
+        else
+            echo "corral is installed. Configure it with: sudo corral-setup"
+        fi
+        ;;
+esac
+exit 0

@@ -1,0 +1,26 @@
+# PLAN 0.1: bootstrap a cluster of one from a preseed (what `corral setup` renders, ADR 0001).
+# ${ADDR} is the member's real address. A wildcard core.https_address alone is refused for a
+# cluster (PLAN 0.9), so cluster.https_address is always explicit.
+config:
+  core.https_address: "${ADDR}:8443"
+  cluster.https_address: "${ADDR}:8443"
+cluster:
+  server_name: "${NAME}"
+  enabled: true
+storage_pools:
+  - name: default
+    driver: btrfs
+    config:
+      source: /dev/sdb
+networks:
+  - name: incusbr0
+    type: bridge
+    config:
+      ipv4.address: 10.78.0.1/24
+      ipv4.nat: "true"
+      ipv6.address: none
+profiles:
+  - name: default
+    devices:
+      root: {type: disk, path: /, pool: default, size: 10GiB}
+      eth0: {type: nic, name: eth0, network: incusbr0}

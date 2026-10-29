@@ -1,0 +1,25 @@
+{
+  "body": {
+    "error": "",
+    "error_code": 0,
+    "metadata": [
+      {
+        "config": {},
+        "content_type": "filesystem",
+        "created_at": "2026-10-12T21:48:18.373043589Z",
+        "description": "",
+        "location": "corral-lab-2",
+        "name": "nosize",
+        "project": "default",
+        "type": "custom",
+        "used_by": []
+      }
+    ],
+    "operation": "",
+    "status": "Success",
+    "status_code": 200,
+    "type": "sync"
+  },
+  "etag": null,
+  "http_status": 200
+}

@@ -1,0 +1,124 @@
+{
+  "$schema": "./node_modules/@angular/cli/lib/config/schema.json",
+  "version": 1,
+  "cli": {
+    "packageManager": "npm",
+    "analytics": false
+  },
+  "newProjectRoot": "projects",
+  "projects": {
+    "corral": {
+      "projectType": "application",
+      "schematics": {
+        "@schematics/angular:component": {
+          "style": "none"
+        }
+      },
+      "root": "",
+      "sourceRoot": "src",
+      "prefix": "corral",
+      "architect": {
+        "build": {
+          "builder": "@angular/build:application",
+          "options": {
+            "outputPath": "dist",
+            "browser": "src/main.ts",
+            "tsConfig": "tsconfig.app.json",
+            "assets": [
+              {
+                "glob": "**/*",
+                "input": "public"
+              },
+              {
+                "glob": "xterm.js",
+                "input": "node_modules/@xterm/xterm/lib",
+                "output": "terminal"
+              },
+              {
+                "glob": "xterm.css",
+                "input": "node_modules/@xterm/xterm/css",
+                "output": "terminal"
+              },
+              {
+                "glob": "addon-fit.js",
+                "input": "node_modules/@xterm/addon-fit/lib",
+                "output": "terminal"
+              },
+              {
+                "glob": "*.js",
+                "input": "node_modules/@spice-project/spice-html5/src",
+                "output": "vga/spice"
+              },
+              {
+                "glob": "*.js",
+                "input": "node_modules/@spice-project/spice-html5/src/thirdparty",
+                "output": "vga/spice/thirdparty"
+              },
+              {
+                "glob": "COPYING.LESSER",
+                "input": "node_modules/@spice-project/spice-html5",
+                "output": "vga/spice"
+              }
+            ],
+            "styles": [
+              "src/styles.css"
+            ]
+          },
+          "configurations": {
+            "production": {
+              "budgets": [
+                {
+                  "type": "initial",
+                  "maximumWarning": "500kB",
+                  "maximumError": "1MB"
+                },
+                {
+                  "type": "anyComponentStyle",
+                  "maximumWarning": "1kB",
+                  "maximumError": "2kB"
+                }
+              ],
+              "outputHashing": "all",
+              "optimization": {
+                "scripts": true,
+                "styles": {
+                  "minify": true,
+                  "inlineCritical": false
+                },
+                "fonts": false
+              }
+            },
+            "development": {
+              "optimization": false,
+              "extractLicenses": false,
+              "sourceMap": true
+            }
+          },
+          "defaultConfiguration": "production"
+        },
+        "serve": {
+          "builder": "@angular/build:dev-server",
+          "options": {
+            "proxyConfig": "proxy.conf.mjs",
+            "port": 4200
+          },
+          "configurations": {
+            "production": {
+              "buildTarget": "corral:build:production"
+            },
+            "development": {
+              "buildTarget": "corral:build:development"
+            }
+          },
+          "defaultConfiguration": "development"
+        },
+        "test": {
+          "builder": "@angular/build:unit-test",
+          "options": {
+            "tsConfig": "tsconfig.spec.json"
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,47 @@
+apiVersion: corral/v1
+kind: Stack
+metadata:
+  name: shop
+  project: default
+  description: Web shop and its database
+spec:
+  placement: {group: default}
+
+  secrets:
+    db-password: {generate: {length: 32, alphabet: alnum}}
+
+  volumes:
+    pgdata: {size: 20GiB, backup: true}
+
+  services:
+    db:
+      image: {oci: docker.io/library/postgres:16}
+      update: recreate
+      resources: {cpu: 2, memory: 2GiB}
+      env:
+        POSTGRES_PASSWORD: {secret: db-password}
+        POSTGRES_DB: shop
+      mounts:
+        - {volume: pgdata, path: /var/lib/postgresql/data}
+      probes:
+        ready: {exec: [pg_isready, -U, postgres], timeout: 90s}
+
+    web:
+      image: {oci: docker.io/library/nginx:1.27}
+      update: blue-green
+      resources: {cpu: 1, memory: 256MiB}
+      env:
+        DATABASE_URL: "postgres://postgres:${secret:db-password}@${services.db.host}:5432/shop"
+      routes:
+        - {host: "shop.${cluster.domain}", port: 80}
+      probes:
+        ready: {http: {port: 80, path: /, expect: 200}, timeout: 60s}
+
+  backups:
+    schedule: "0 3 * * *"
+    target: s3-main
+    retention: {daily: 7, weekly: 4}
+    pre:
+      - service: db
+        exec: [sh, -c, "pg_dump -U postgres shop > /var/lib/postgresql/data/dump.sql"]
+    verify: {restore: true, probe: ready}

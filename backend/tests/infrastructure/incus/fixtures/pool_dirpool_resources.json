@@ -1,0 +1,22 @@
+{
+  "body": {
+    "error": "",
+    "error_code": 0,
+    "metadata": {
+      "inodes": {
+        "total": 2557440,
+        "used": 58477
+      },
+      "space": {
+        "total": 20634206208,
+        "used": 2764824576
+      }
+    },
+    "operation": "",
+    "status": "Success",
+    "status_code": 200,
+    "type": "sync"
+  },
+  "etag": null,
+  "http_status": 200
+}

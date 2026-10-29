@@ -1,0 +1,40 @@
+{
+  "body": {
+    "error": "",
+    "error_code": 0,
+    "metadata": [
+      {
+        "config": {
+          "size": "200MiB"
+        },
+        "content_type": "filesystem",
+        "created_at": "2026-10-12T21:48:18.405839742Z",
+        "description": "",
+        "location": "corral-lab-2",
+        "name": "b-data",
+        "project": "team-b",
+        "type": "custom",
+        "used_by": []
+      },
+      {
+        "config": {},
+        "content_type": "filesystem",
+        "created_at": "2026-10-12T21:32:47.234428454Z",
+        "description": "",
+        "location": "corral-lab-2",
+        "name": "7aa4e23f890563997150382e8c6446c5eea76de86a9964a35ec7e2b60354c6ac",
+        "project": "default",
+        "type": "image",
+        "used_by": [
+          "/1.0/images/7aa4e23f890563997150382e8c6446c5eea76de86a9964a35ec7e2b60354c6ac?target=corral-lab-2"
+        ]
+      }
+    ],
+    "operation": "",
+    "status": "Success",
+    "status_code": 200,
+    "type": "sync"
+  },
+  "etag": null,
+  "http_status": 200
+}

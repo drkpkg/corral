@@ -1,0 +1,17 @@
+# Anchored or name-only patterns only. A bare directory name (OSaaS's `instance/`) once matched a
+# source package and kept it out of git for the whole life of that project
+# (docs/inherited-lessons.md). make check-tracked-sources is the guard.
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+/htmlcov/
+/backend/htmlcov/
+/backend/.venv/
+/cli/.venv/
+/cli/*.egg-info/
+/cli/build/
+/dist/
+/.env
+/.claude/skills/stop-slop/

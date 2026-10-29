@@ -1,0 +1,28 @@
+{
+  "body": {
+    "error": "",
+    "error_code": 0,
+    "metadata": {
+      "config": {
+        "size": "6GiB",
+        "source": "/var/lib/incus/disks/looppool.img"
+      },
+      "description": "",
+      "driver": "btrfs",
+      "locations": [
+        "corral-lab-2"
+      ],
+      "name": "looppool",
+      "status": "Created",
+      "used_by": [
+        "/1.0/storage-pools/looppool/volumes/custom/nosize?target=corral-lab-2"
+      ]
+    },
+    "operation": "",
+    "status": "Success",
+    "status_code": 200,
+    "type": "sync"
+  },
+  "etag": "\"792f5f72bc5128b469b0032edff0a6c8ad04bfeeb2e2053b008fe20d089e7e3a\"",
+  "http_status": 200
+}

@@ -1,0 +1,27 @@
+[Unit]
+Description=corral worker: runs operations from the `operations` queue (ADR 0003, ADR 0005)
+After=network-online.target postgresql.service corral-redis.service corral.service
+Wants=network-online.target corral-redis.service
+ConditionPathExists=/etc/corral/corral.env
+
+[Service]
+Type=simple
+User=corral
+Group=corral
+EnvironmentFile=/etc/corral/corral.env
+Environment=KRB5_CONFIG=/etc/krb5.conf
+WorkingDirectory=/opt/corral/backend
+ExecStart=/opt/corral/venv/bin/python3 /opt/corral/backend/worker.py operations
+# A stop waits for the running step: steps converge, but finishing one beats resuming it.
+KillSignal=SIGINT
+TimeoutStopSec=120
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/corral
+
+[Install]
+WantedBy=multi-user.target

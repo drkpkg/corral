@@ -1,0 +1,13 @@
+{
+  "body": {
+    "error": "Project not found",
+    "error_code": 404,
+    "metadata": null,
+    "operation": "",
+    "status": "",
+    "status_code": 0,
+    "type": "error"
+  },
+  "etag": null,
+  "http_status": 404
+}

@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "corral-cli"
+version = "0.1.0.dev0"
+description = "corral's command line: the same API as the panel (ADR 0003)"
+requires-python = ">=3.11"
+dependencies = ["httpx==0.28.1"]
+
+[project.optional-dependencies]
+# Signing in with a Kerberos ticket (ADR 0011). Built against the system's MIT krb5.
+kerberos = ["gssapi==1.12.0"]
+dev = ["pytest==7.4.3", "gssapi==1.12.0"]
+
+[project.scripts]
+corral = "corral_cli.main:main"
+
+[tool.setuptools]
+packages = ["corral_cli"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers --tb=short"

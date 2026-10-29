@@ -1,0 +1,172 @@
+# The panel's design: Corral Design System v2.1
+
+The panel follows "Corral Design System v2.1", a canvas of seven boards: cover and colour,
+foundations, domain states, controls and feedback, metrics and inventory, instance detail, and
+the cluster dashboard (October 2026). This page is what the code holds of it, and where.
+`frontend/src/styles.css` holds the tokens, `frontend/src/app/shared/ui/` the components, and
+`frontend/src/app/shared/format.ts` the formats. `make check-frontend-styles` fails on any
+class that is not a token.
+
+## Tokens
+
+There are two layers. The primitives (blue-600 `#1769D2`, slate-900 `#172B46`, …) appear once,
+as the values of semantic tokens in `@theme`. Components name only the semantic tokens.
+
+| Token (Tailwind name) | Primitive | Use |
+| --- | --- | --- |
+| `canvas` | slate-50 `#F4F7FB` | application background |
+| `surface` | white | cards, panels, tables |
+| `sunken` | slate-100 `#EEF2F7` | table headers, wells, skeletons |
+| `line` / `line-soft` / `line-strong` | slate-200 / 100 / 400 | borders / inner dividers / dashed "no data" |
+| `ink` / `ink-soft` / `muted` / `faint` | slate-900 / 700 / 500 / 400 | text: primary (13.3:1), strong secondary, secondary (5.2:1), disabled |
+| `accent`, `accent-strong`, `accent-soft` | blue-600 / 700 / 50 | primary action, link, selection and focus / hover / selected row |
+| `brand`, `brand-mid`, `brand-strong` | navy-900 `#0F2747` / 800 / 700 | the sidebar, the mark's back C / the mark's container / the sidebar's active item |
+| `mark` | orange `#FF6A00` | the mark's enclosure and the active section's icon. Never text: 3.4:1 on `brand-strong`. |
+| `success`, `warning`, `danger`, `info`, `neutral` (+ `-bg`, `-border`) | green-700, amber-700, red-700, info-700, slate-700 | states, each AA on its own background |
+| `unknown` (+ `-bg`, `-border`) | slate-700 on white, slate-400 dashed | "Sin datos": corral got no answer |
+| `chart-cpu`, `chart-memory`, `chart-storage`, `chart-net`, `chart-net-tx` | blue-600, purple-600, teal-600, orange-600, indigo `#5b5fc7` | data series. Network traffic is a mirrored area chart: received (`chart-net`) above a baseline, sent (`chart-net-tx`) below, on one scale, each with its arrow and word. |
+
+Type uses IBM Plex Sans for words and IBM Plex Mono for machine values (names, keys,
+addresses), self-hosted, with tabular figures throughout:
+- `text-meta` 12/16;
+- `text-small` 13/20 (table cells, code);
+- `text-body` 14/20;
+- `text-section` 18/26/600;
+- `text-metric` 24/32/600;
+- `text-title` 28/36/600.
+
+Radii are `rounded-control` 4 (controls, badges), `rounded-card` 8 (cards) and `rounded-panel`
+12 (panels, dialogs). Shadows are `shadow-raised` (menus, tooltips, toasts) and `shadow-dialog`.
+At rest, elevation is the border.
+
+Focus is a 2 px `accent` outline, offset 2 px, on `:focus-visible` only. Motion is 120 ms
+(hover), 200 ms (menus) and 280 ms (dialogs). With `prefers-reduced-motion`, nothing moves.
+
+## Marca
+
+The mark is "the corral C" (board, October 2026): an orange hexagonal C, the enclosure, in front of
+a navy one, around a container (a cube). `frontend/src/app/shared/ui/logo.component.ts` draws it
+from the tokens, with an `onBrand` variant for the sidebar (white back C and cube);
+`frontend/public/favicon.svg` is the same geometry on a 64 grid, switching to that variant under
+`prefers-color-scheme: dark`. The wordmark is "corral" in lower case, IBM Plex Sans bold, beside
+the mark. Clear space around the mark is the height of the inner C.
+
+## States
+
+Each state Incus or corral reports has one label per language (ADR 0019), one tone and one icon shape, so it
+reads without colour (`shared/ui/status-pill.component.ts`).
+
+| Kind | States |
+| --- | --- |
+| Instance | En ejecución (dot) · Detenida (square) · Congelada (pause) · Iniciando… / Deteniendo… / Migrando… (turning ring) · Error (cross) · Sin datos (empty ring, dashed) |
+| Node | En línea · Evacuado · Degradado (online with a critical threshold crossed, derived by corral) · Sin conexión · Sin datos |
+| Operation | En cola · En curso · Completada · Fallida · Desconocida |
+
+Error means Incus reported a failure. Sin datos means corral got no answer. The two never share
+a colour or a shape (ADR 0005).
+
+## Components
+
+- **Button** (`corralButton`): primary, secondary, danger, ghost. 36 px high, 44 under a finger.
+  Its label is a verb with an object ("Eliminar instancia"). While it runs, `[busy]` is set and
+  the label is the gerund ("Eliminando…").
+- **MetricCard**: a label and its share, "used of total", a bar coloured at 75 % and 90 %, and a
+  line of meta. Its states are loading, partial ("2 de 3 nodos reportando"), stale (greyed) and
+  no data (a dash and a striped bar).
+- **ResourceUsageBar** (`corral-usage-bar`): the same thresholds. Without a limit it is striped
+  and says "sin límite".
+- **NodeHealthCard** (`features/nodes/node-card.component.ts`), and the **DataTable** of
+  instances (`features/instances/instance-table.component.ts`): search, filter chips, sortable
+  headers with `aria-sort`, figures right-aligned. The selected row is blue-50 with a 3 px bar
+  (`aria-selected`). 10 rows to a page (`corral-pager`).
+- **Tabs**: the instance detail always has eight, in this order. Resumen, Logs, Recursos,
+  Almacenamiento, Red, Snapshots, Backups, Actividad. An admin also sees Archivos, before
+  Actividad.
+- **Dialog**: on native `<dialog>`. A destructive one lists what goes and what stays, and asks for
+  the name typed back.
+- **Alert**: info, success and warning are `role="status"`. Danger is `role="alert"` and stays
+  until it is resolved.
+- **Toast**: bottom left, at most three, gone after 5 s, paused while hovered. A toast is never
+  the only way to an action.
+- **Sparkline**: a gap where a value is unknown, never a zero.
+
+## Formats (es-BO, or en-US in English)
+
+The examples are es-BO; in English the decimal is a point and the words are English ("2 min ago").
+
+- Numbers use a comma decimal, with one decimal under 100 and none from 100: "4,7 GiB",
+  "18,2 %", "310 Mbit/s".
+- Memory and disk are in binary units, the network in bits per second, with a thin space before
+  the unit.
+- Times are relative under 24 h ("hace 2 min") and absolute after ("13/10 18:40"). The tooltip
+  always gives the full date and zone.
+- Unknown is never 0: a dash in tables, "Sin datos" in cards.
+
+## Copy
+
+Every word is a message in `core/i18n/messages/`, in Spanish and English (ADR 0019).
+
+The interface shows; it does not explain itself.
+- A page header is a title and its actions. `description` is for a live line of data (quorum,
+  counts, last update), never for what the screen is.
+- A field's `hint` is a constraint or a consequence the control cannot show (a format, a limit,
+  what is lost). A standard control gets none.
+- `tip` (page, card, field) holds a definition or a safety fact that is needed rarely: the free
+  formula in Almacenamiento, what an unrestricted certificate means.
+- An empty list says what is missing ("Sin stacks", "Sin snapshots") and offers the action that
+  fills it. `corral-empty-state` takes a `hint` only for a reason the reader could not guess.
+- Destructive dialogs keep what is lost and what is kept. Security facts (secrets in backups,
+  tokens shown once) stay visible.
+
+## Navigation
+
+The sidebar has Dashboard, Mapa, Instancias, Nodos, Almacenamiento, Imágenes, Stacks, Actividad
+and Ajustes. Below 1024 px it stacks above the view. The old addresses `/inventory` and `/monitor`
+redirect to Instancias and the Dashboard. Imágenes has a disc icon: an Incus image is an OS image,
+not a picture.
+
+## Mapa
+
+`/map` draws the cluster from what the panel already reads every 15 s (the inventory, the stacks,
+the members) and the live monitor. It shows; it never acts. A click opens the instance, the stack
+or the member.
+
+- **Containment, not a graph layout.** A stack lives on one member (ADR 0008), so the map is nested
+  boxes: a column per member (by name), inside it the stacks (the ingress first, then by name) and
+  last "Sin stack", the instances no stack owns. The layout is a pure function
+  (`features/map/map-layout.ts`) with no randomness: a refresh moves nothing that did not change.
+  No graph library: each would bring its own styles or a canvas outside the tokens and the CSP.
+- **Edges.** A route runs from its host in the "Entrada" lane through the ingress on the
+  service's member to the service's instance; with no ingress there, it is drawn red and dashed. A
+  reference (`${services.<name>.host}` or `.ipv4` in a service's `env` or `files`) is a dashed arrow
+  between the two services' instances. Both come from the stack's **applied** revision (the
+  `services` field of `GET /api/v1/stacks`): the map shows what runs, not what is written. A
+  reference is declared, not measured traffic, and the legend says so.
+- **Networks** are a table under the map, not a line per NIC: the managed networks Incus lists and
+  any host interface a NIC takes as `parent` (`networks` in the inventory, read from
+  `expanded_devices`, so a profile's NIC counts). Hovering a network lights its instances.
+- **State.** Each box carries its status colour and shape family; "Sin datos" is grey and dashed,
+  never "Detenida". A stack whose latest revision is not applied says "por aplicar". An instance on
+  a member other than its stack's (an evacuation or a move) is drawn where it runs, with ⚠, and its
+  stack's box there is dashed and says "fuera de su nodo".
+- **Moving around.** The wheel zooms around the pointer, a drag pans, "Encajar" fits it all.
+  Filters: project, member, and whether to show unmanaged instances.
+
+## Where the panel departs from the canvas, and why
+
+- The canvas's network card shows the last hour. The monitor keeps ten minutes in memory
+  (ADR 0016), so the card says "10 min".
+- The canvas's CPU card reads "4,3 de 24 vCPU". Incus does not report the host's own CPU, so the
+  card is the instances' CPU in cores, against the members' threads.
+- The canvas's console has Serie/VGA switches. The panel's Logs tab shows the console output or
+  an Incus log file, read every 2 s while the instance runs and the tab is open, appending what
+  is new. The shell (terminal) and a VM's graphical console (SPICE) open in pages of their own
+  from icon buttons in the header (ADR 0015), so the tab has no terminal button.
+- Header actions and toolbars are icon buttons; each one's name is its tooltip and its
+  accessible name (`corralTooltip`).
+- Archivos is a tree beside the selected path. Incus lists names, not kinds, so an entry is a
+  folder once its stat says so; a directory of up to 50 entries has them read when it opens. A
+  text file up to 1 MiB opens in the editor: read-only on a stack's instance, saved through the
+  upload on an unmanaged one. Opening a file is a recorded download.
+- A "Stacks" item and a stack badge on rows exist because corral manages stacks. The canvas
+  does not show them.

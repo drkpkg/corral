@@ -1,0 +1,725 @@
+"""
+An Incus with state, for the stack domain's tests: instances, custom volumes, pools, a bridge,
+files, exec and operations, answering in the shapes the lab recorded (fixtures/ and
+lab/README.md). The client's own behaviour is tested against the recorded fixtures (fake.py) and
+the lab (test_lab.py); this is for plans and operations that need many calls to agree.
+
+Knobs: `fail_create` (instance name → error), `hold` (operation descriptions that stay Running,
+so a wait times out), `vanish` (descriptions whose operation is gone when waited on),
+`exec_returns` (instance name → list of exit codes, the last one repeating), and `exec_rules`
+(a function of instance and command returning (exit code, stderr) or None to fall through).
+"""
+
+import itertools
+import json
+import re
+import uuid
+
+import httpx
+
+GiB = 2**30
+
+
+# A trimmed `/1.0/metadata/configuration`, in the shape Incus 7.5.1 answered on gb (2026-10-13).
+CONFIG_METADATA = {"configs": {"instance": {
+    "boot": {"keys": [{"boot.autorestart": {
+        "liveupdate": "no", "shortdesc": "Whether to automatically restart an instance on "
+        "unexpected exit", "type": "bool"}}]},
+    "resource-limits": {"keys": [{"limits.cpu": {
+        "defaultdesc": "1 (VMs)", "liveupdate": "yes",
+        "shortdesc": "Which CPUs to expose to the instance", "type": "string"}}]},
+    "volatile": {"keys": [{"volatile.<name>.apply_quota": {"shortdesc": "Disk quota",
+                                                            "type": "string"}}]},
+}}}
+
+
+def _sync(metadata, etag=None, status=200):
+    headers = {"ETag": etag} if etag else {}
+    return httpx.Response(status, json={"type": "sync", "status": "Success", "status_code": 200,
+                                        "metadata": metadata}, headers=headers)
+
+
+def _pseudo_file(content: bytes) -> httpx.Response:
+    """A sysfs file as Incus serves it (gb, 2026-10-29): its stat size, 4096, as Content-Length,
+    then the real bytes, then the connection closed."""
+    def body():
+        yield content
+        raise httpx.RemoteProtocolError(
+            f"peer closed connection without sending complete message body: received "
+            f"{len(content)} bytes, expected 4096")
+    return httpx.Response(200, content=body(), headers={
+        "X-Incus-type": "file", "X-Incus-mode": "0444", "Content-Length": "4096"})
+
+
+def _error(code, message):
+    return httpx.Response(code, json={"type": "error", "error_code": code, "error": message})
+
+
+class SimulatedIncus:
+    def __init__(self, member="node01", address="192.0.2.10", groups=("default",)):
+        self.member = member
+        self.address = address
+        self.members = [{"server_name": member, "url": f"https://{address}:8443",
+                         "roles": ["database-leader", "database"], "status": "Online",
+                         "message": "Fully operational", "groups": list(groups),
+                         "architecture": "x86_64", "description": "", "config": {},
+                         "failure_domain": "default"}]
+        self.cluster_groups = ["default", "ssd"]
+        self.member_etag = 1
+        self.member_puts: list[dict] = []
+        self.projects = {"default"}
+        self.pools = {
+            "corral": {"driver": "btrfs", "config": {"size": "200GiB",
+                                                     "source": "/var/lib/incus/disks/corral.img"},
+                       "space": {"total": 200 * GiB, "used": 1 * GiB}},
+        }
+        self.networks = {"incusbr0": {"name": "incusbr0", "type": "bridge", "managed": True,
+                                      "config": {"ipv4.address": "10.42.0.1/24"}}}
+        self.instances: dict[tuple, dict] = {}
+        self.volumes: dict[tuple, dict] = {}
+        self.operations: dict[str, dict] = {}
+        self.files: dict[tuple, dict] = {}
+        self.execs: list[tuple] = []
+        self.exec_returns: dict[str, list[int]] = {}
+        self.exec_rules = None
+        self.logs: dict[str, str] = {}
+        self.static_leases: list[str] = []
+        self.snapshots: dict[tuple, list[dict]] = {}
+        self.images: list[dict] = []
+        self.certificates: list[dict] = []
+        self.images_error: str | None = None
+        self.warnings: list[dict] = []
+        self.warnings_error: str | None = None
+        self.metrics_calls = 0
+        self.state_calls = 0
+        self.metrics_cache = 1      # /1.0/metrics changes every Nth call (Incus caches ~8 s)
+        self.metrics_error: str | None = None
+        self.gpus: list[dict] = []           # /1.0/resources' gpu.cards
+        self.resources_error: str | None = None
+        self.host_rx = 10_000
+        self.restored: list[tuple] = []
+        self.rebuilt: list[tuple] = []
+        self.backups: dict[tuple, list[dict]] = {}
+        self.fail_create: dict[str, str] = {}
+        self.hold: set[str] = set()
+        self.vanish: set[str] = set()
+        self.requests: list[httpx.Request] = []
+        self._addresses = itertools.count(10)
+
+    # -- helpers --------------------------------------------------------------------------
+
+    def add_unmanaged(self, name, project="default", status="Running"):
+        self.instances[(project, name)] = self._instance(name, project, {}, {}, "container",
+                                                         status)
+
+    def _instance(self, name, project, config, devices, type_, status="Stopped"):
+        pinned = ((devices or {}).get("eth0") or {}).get("ipv4.address")
+        return {"name": name, "project": project, "location": self.member, "type": type_,
+                "status": status, "config": dict(config), "devices": dict(devices or {}),
+                "address": pinned or f"10.42.0.{next(self._addresses)}"}
+
+    def _operation(self, description, resources=None, metadata=None, err="", ok=True):
+        op_id = str(uuid.uuid4())
+        status = "Running" if description in self.hold else ("Success" if ok else "Failure")
+        self.operations[op_id] = {"id": op_id, "description": description, "status": status,
+                                  "err": err, "metadata": metadata or {},
+                                  "resources": resources or {}}
+        return httpx.Response(202, json={
+            "type": "async", "status": "Operation created", "status_code": 100,
+            "operation": f"/1.0/operations/{op_id}",
+            "metadata": {**self.operations[op_id], "status": "Running"}})
+
+    def _project(self, request):
+        return request.url.params.get("project", "default")
+
+    def sent(self, method):
+        return [r for r in self.requests if r.method == method]
+
+    def instance(self, name, project="default"):
+        return self.instances.get((project, name))
+
+    # -- routing --------------------------------------------------------------------------
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        path, method = request.url.path, request.method
+        for pattern, verb, handler in self._routes():
+            match = re.fullmatch(pattern, path)
+            if match and verb == method:
+                return handler(request, *match.groups())
+        return _error(404, f"not simulated: {method} {path}")
+
+    def _routes(self):
+        return [
+            (r"/1\.0", "GET", lambda r: _sync({"auth": "trusted",
+                                                "environment": {"server_clustered": True}})),
+            (r"/1\.0/cluster/members", "GET", lambda r: _sync(self.members)),
+            (r"/1\.0/metrics", "GET", self._metrics),
+            (r"/1\.0/resources", "GET", self._resources),
+            (r"/1\.0/networks", "GET", self._list_networks),
+            (r"/1\.0/networks/([^/]+)/state", "GET", self._network_state),
+            (r"/1\.0/cluster/members/([^/]+)", "GET", self._member),
+            (r"/1\.0/cluster/members/([^/]+)", "PUT", self._put_member),
+            (r"/1\.0/cluster/members/([^/]+)/state", "POST", self._member_state),
+            (r"/1\.0/cluster/groups", "GET", lambda r: _sync(
+                [f"/1.0/cluster/groups/{g}" for g in self.cluster_groups])),
+            (r"/1\.0/projects/([^/]+)", "GET", self._get_project),
+            (r"/1\.0/networks/([^/]+)", "GET", self._network),
+            (r"/1\.0/networks/([^/]+)/leases", "GET", self._leases),
+            (r"/1\.0/instances/([^/]+)/files", "GET", self._read_file),
+            (r"/1\.0/instances/([^/]+)/files", "DELETE", self._delete_file),
+            (r"/1\.0/instances/([^/]+)/logs/exec-output/([^/]+)", "GET", self._exec_log),
+            (r"/1\.0/instances/([^/]+)/console", "GET", self._console),
+            (r"/1\.0/instances/([^/]+)/logs", "GET", self._list_logs),
+            (r"/1\.0/instances/([^/]+)/logs/([^/]+)", "GET", self._instance_log),
+            (r"/1\.0/metadata/configuration", "GET", lambda r: _sync(CONFIG_METADATA)),
+            (r"/1\.0/images", "GET", self._list_images),
+            (r"/1\.0/images", "POST", self._pull_image),
+            (r"/1\.0/certificates", "GET", lambda r: _sync(self.certificates)),
+            (r"/1\.0/images/([^/]+)", "DELETE", self._delete_image),
+            (r"/1\.0/warnings", "GET", lambda r: _error(500, self.warnings_error)
+             if self.warnings_error else _sync(self.warnings)),
+            (r"/1\.0/warnings/([^/]+)", "PATCH", self._patch_warning),
+            (r"/1\.0/instances/([^/]+)/snapshots", "GET", self._list_snapshots),
+            (r"/1\.0/instances/([^/]+)/snapshots", "POST", self._create_snapshot),
+            (r"/1\.0/instances/([^/]+)/snapshots/([^/]+)", "DELETE", self._delete_snapshot),
+            (r"/1\.0/instances/([^/]+)", "PUT", self._put_instance),
+            (r"/1\.0/instances/([^/]+)", "POST", self._post_instance),
+            (r"/1\.0/instances/([^/]+)/rebuild", "POST", self._rebuild),
+            (r"/1\.0/instances/([^/]+)/console", "POST", self._console_vga),
+            (r"/1\.0/instances/([^/]+)/backups", "GET", self._list_backups),
+            (r"/1\.0/instances/([^/]+)/backups", "POST", self._create_backup),
+            (r"/1\.0/instances/([^/]+)/backups/([^/]+)", "DELETE", self._delete_backup),
+            (r"/1\.0/instances/([^/]+)/backups/([^/]+)/export", "GET", self._export_backup),
+            (r"/1\.0/storage-pools", "GET", self._list_pools),
+            (r"/1\.0/storage-pools/([^/]+)", "GET", self._get_pool),
+            (r"/1\.0/storage-pools/([^/]+)/resources", "GET", self._pool_resources),
+            (r"/1\.0/storage-pools/([^/]+)/volumes", "GET", self._list_volumes),
+            (r"/1\.0/storage-pools/([^/]+)/volumes", "POST", self._create_volume),
+            (r"/1\.0/storage-pools/([^/]+)/volumes/custom/([^/]+)", "GET", self._get_volume),
+            (r"/1\.0/storage-pools/([^/]+)/volumes/custom/([^/]+)", "DELETE",
+             self._delete_volume),
+            (r"/1\.0/storage-pools/([^/]+)/volumes/([^/]+)/([^/]+)/state", "GET",
+             self._volume_state),
+            (r"/1\.0/instances", "GET", self._list_instances),
+            (r"/1\.0/instances", "POST", self._create_instance),
+            (r"/1\.0/instances/([^/]+)", "GET", self._get_instance),
+            (r"/1\.0/instances/([^/]+)", "DELETE", self._delete_instance),
+            (r"/1\.0/instances/([^/]+)/state", "GET", self._instance_state),
+            (r"/1\.0/instances/([^/]+)/state", "PUT", self._change_state),
+            (r"/1\.0/instances/([^/]+)/files", "POST", self._push_file),
+            (r"/1\.0/instances/([^/]+)/exec", "POST", self._exec),
+            (r"/1\.0/operations/([^/]+)/wait", "GET", self._wait),
+        ]
+
+    # -- cluster --------------------------------------------------------------------------
+
+    def _member(self, request, name):
+        for member in self.members:
+            if member["server_name"] == name:
+                return _sync(member, etag=f'"m{self.member_etag}"')
+        return _error(404, "Cluster member not found")
+
+    def _put_member(self, request, name):
+        member = next((m for m in self.members if m["server_name"] == name), None)
+        if member is None:
+            return _error(404, "Cluster member not found")
+        if request.headers.get("If-Match") not in (None, f'"m{self.member_etag}"'):
+            return _error(412, "ETag doesn't match")
+        body = json.loads(request.content)
+        unknown = set(body["groups"]) - set(self.cluster_groups)
+        if unknown:
+            return _error(404, f"Cluster group not found: {sorted(unknown)[0]}")
+        self.member_puts.append(body)
+        member.update({k: body[k] for k in ("description", "roles", "failure_domain", "groups",
+                                            "config")})
+        self.member_etag += 1
+        return _sync({})
+
+    def _member_state(self, request, name):
+        member = next((m for m in self.members if m["server_name"] == name), None)
+        if member is None:
+            return _error(404, "Cluster member not found")
+        body = json.loads(request.content)
+        description = {"evacuate": "Evacuating cluster member",
+                       "restore": "Restoring cluster member"}[body["action"]]
+        if description not in self.hold:
+            member["status"] = "Evacuated" if body["action"] == "evacuate" else "Online"
+        return self._operation(description, metadata={"mode": body.get("mode")})
+
+    def _get_project(self, request, name):
+        if name in self.projects:
+            return _sync({"name": name})
+        return _error(404, "Project not found")
+
+    def _network(self, request, name):
+        if name in self.networks:
+            return _sync(self.networks[name], etag="n1")
+        return _error(404, "Network not found")
+
+    def _metrics(self, request):
+        """Counters that grow on every call: half a CPU-second and 1000 bytes in each."""
+        if self.metrics_error:
+            return _error(500, self.metrics_error)
+        self.metrics_calls += 1
+        step = (self.metrics_calls - 1) // self.metrics_cache + 1
+        lines = ['# TYPE incus_storage_pool_size_bytes gauge',
+                 'incus_storage_pool_size_bytes{driver="btrfs",pool="corral"} 214748364800',
+                 'incus_storage_pool_used_bytes{driver="btrfs",pool="corral"} 1073741824']
+        for (project, name), instance in self.instances.items():
+            if instance["status"] != "Running":
+                continue
+            labels = f'name="{name}",project="{project}",type="container"'
+            lines += [
+                f'incus_cpu_seconds_total{{cpu="0",mode="user",{labels}}} {0.25 * step}',
+                f'incus_cpu_seconds_total{{cpu="0",mode="system",{labels}}} {0.25 * step}',
+                f'incus_cpu_effective_total{{{labels}}} 2',
+                f'incus_memory_MemTotal_bytes{{{labels}}} {256 * 2**20}',
+                f'incus_memory_MemAvailable_bytes{{{labels}}} {200 * 2**20}',
+                f'incus_network_receive_bytes_total{{device="eth0",{labels}}} {1000 * step}',
+                f'incus_network_receive_bytes_total{{device="lo",{labels}}} 999999',
+                f'incus_network_transmit_bytes_total{{device="eth0",{labels}}} {500 * step}',
+                f'incus_procs_total{{{labels}}} 7',
+                f'incus_disk_read_bytes_total{{device="sda",{labels}}} {8000 * step}',
+            ]
+        return httpx.Response(200, text="\n".join(lines) + "\n")
+
+    def _list_networks(self, request):
+        return _sync([{**network, "name": name} for name, network in self.networks.items()] +
+                     [{"name": "enp5s0", "type": "physical", "managed": False},
+                      {"name": "lo", "type": "loopback", "managed": False}])
+
+    def _network_state(self, request, name):
+        if name == "enp5s0":
+            self.host_rx += 2000
+            return _sync({"state": "up", "counters": {"bytes_received": self.host_rx,
+                                                      "bytes_sent": self.host_rx // 2}})
+        return _sync({"state": "up", "counters": {"bytes_received": 0, "bytes_sent": 0}})
+
+    def _leases(self, request, name):
+        leases = [{"hostname": f"{name}.gw", "address": "10.42.0.1", "type": "gateway"}]
+        leases += [{"hostname": f"static-{i}", "address": a, "type": "static"}
+                   for i, a in enumerate(self.static_leases)]
+        for (_, instance_name), instance in self.instances.items():
+            pinned = (instance["devices"].get("eth0") or {}).get("ipv4.address")
+            leases.append({"hostname": instance_name, "address": instance["address"],
+                           "type": "static" if pinned else "dynamic"})
+        return _sync(leases)
+
+    # -- pools and volumes ----------------------------------------------------------------
+
+    def _pool_entry(self, name, with_member_config):
+        pool = self.pools[name]
+        config = dict(pool["config"]) if with_member_config else {}
+        return {"name": name, "driver": pool["driver"], "config": config,
+                "locations": [self.member], "status": "Created"}
+
+    def _list_pools(self, request):
+        return _sync([self._pool_entry(n, False) for n in self.pools])
+
+    def _get_pool(self, request, name):
+        if name not in self.pools:
+            return _error(404, "Storage pool not found")
+        return _sync(self._pool_entry(name, "target" in request.url.params), etag="p1")
+
+    def _resources(self, request):
+        if self.resources_error:
+            return httpx.Response(500, json={"type": "error", "error": self.resources_error,
+                                             "error_code": 500})
+        return _sync({"memory": {"total": 16 * GiB, "used": 3 * GiB}, "cpu": {"total": 8},
+                      "gpu": {"cards": self.gpus, "total": len(self.gpus)}})
+
+    def _pool_resources(self, request, name):
+        used = self.pools[name]["space"]["used"]
+        return _sync({"space": {"total": self.pools[name]["space"]["total"], "used": used}})
+
+    def _list_volumes(self, request, pool):
+        all_projects = request.url.params.get("all-projects") == "true"
+        project = self._project(request)
+        listed = []
+        for (vproject, vpool, name), volume in self.volumes.items():
+            if vpool == pool and (all_projects or vproject == project):
+                listed.append({"name": name, "type": "custom", "project": vproject,
+                               "location": self.member, "config": dict(volume["config"]),
+                               "used_by": []})
+        for (iproject, name), instance in self.instances.items():
+            root = instance["devices"].get("root") or {}
+            if root.get("pool") == pool and (all_projects or iproject == project):
+                listed.append({"name": name, "type": "container", "project": iproject,
+                               "location": self.member, "config": {}, "used_by": []})
+        return _sync(listed)
+
+    def _create_volume(self, request, pool):
+        body = json.loads(request.content)
+        key = (self._project(request), pool, body["name"])
+        if key in self.volumes:
+            return _error(409, "Volume by that name already exists")
+        self.volumes[key] = {"config": dict(body.get("config") or {})}
+        return _sync({})
+
+    def _get_volume(self, request, pool, name):
+        volume = self.volumes.get((self._project(request), pool, name))
+        if volume is None:
+            return _error(404, "Storage volume not found")
+        return _sync({"name": name, "type": "custom", "config": dict(volume["config"]),
+                      "location": self.member}, etag="v1")
+
+    def _delete_volume(self, request, pool, name):
+        key = (self._project(request), pool, name)
+        if key not in self.volumes:
+            return _error(404, "Storage volume not found")
+        for instance in self.instances.values():
+            for device in instance["devices"].values():
+                if device.get("source") == name and device.get("pool") == pool:
+                    return _error(400, "The storage volume is still in use")
+        del self.volumes[key]
+        return _sync({})
+
+    def _volume_state(self, request, pool, type_, name):
+        project = self._project(request)
+        if type_ == "custom":
+            volume = self.volumes.get((project, pool, name))
+            if volume is None:
+                return _error(404, "Storage volume not found")
+            size = volume["config"].get("size", "0GiB")
+        else:
+            instance = self.instances.get((project, name))
+            if instance is None:
+                return _error(404, "Instance not found")
+            size = instance["devices"].get("root", {}).get("size", "0GiB")
+        quota = int(size.removesuffix("GiB")) * GiB if size.endswith("GiB") else 0
+        return _sync({"usage": {"total": quota, "used": 64 * 2**20}})
+
+    # -- instances ------------------------------------------------------------------------
+
+    def _visible(self, instance):
+        return {k: v for k, v in instance.items() if k != "address"}
+
+    def _list_instances(self, request):
+        all_projects = request.url.params.get("all-projects") == "true"
+        project = self._project(request)
+        originals = [i for (p, _), i in self.instances.items() if all_projects or p == project]
+        listed = [self._visible(i) for i in originals]
+        if request.url.params.get("recursion") == "2":
+            # Live state on every call: half a CPU-second and 1000 bytes more each time.
+            self.state_calls += 1
+            step = self.state_calls
+            for instance, original in zip(listed, originals, strict=True):
+                running = instance["status"] == "Running"
+                instance["state"] = {
+                    "status": instance["status"],
+                    "cpu": {"usage": int(0.5e9 * step) if running else 0},
+                    "memory": {"usage": 56 * 2**20 if running else 0},
+                    "processes": 7 if running else 0,
+                    "disk": {"root": {"usage": 300 * 2**20}},
+                    "network": {"eth0": {"counters": {"bytes_received": 1000 * step,
+                                                      "bytes_sent": 500 * step},
+                                         "addresses": [{"family": "inet", "scope": "global",
+                                                        "address": original["address"]}]},
+                                "lo": {"counters": {"bytes_received": 99999,
+                                                    "bytes_sent": 99999}}} if running else {}}
+        return _sync(listed)
+
+    def _create_instance(self, request):
+        body = json.loads(request.content)
+        project = self._project(request)
+        if project not in self.projects:
+            return _error(404, "Project not found")
+        name = body["name"]
+        if (project, name) in self.instances:
+            return _error(409, "Instance already exists")
+        failure = self.fail_create.get(name)
+        source = body.get("source") or {}
+        if source.get("type") == "copy":
+            original = self.instances.get((project, source["source"]))
+            if original is None:
+                return _error(404, "Source instance not found")
+            body = {**body, "config": {k: v for k, v in original["config"].items()
+                                       if not k.startswith("volatile.")},
+                    "devices": original["devices"]}
+        if failure is None:
+            self.instances[(project, name)] = self._instance(
+                name, project, body.get("config"), body.get("devices"), body.get("type"))
+            self.instances[(project, name)]["location"] = request.url.params.get(
+                "target", self.member)
+            self.instances[(project, name)]["profiles"] = body.get("profiles")
+            self.instances[(project, name)]["source"] = body.get("source")
+        return self._operation("Creating instance", {"instances": [f"/1.0/instances/{name}"]},
+                               err=failure or "", ok=failure is None)
+
+    def _get_instance(self, request, name):
+        instance = self.instances.get((self._project(request), name))
+        if instance is None:
+            return _error(404, "Instance not found")
+        return _sync(self._visible(instance), etag=f"i-{len(self.requests)}")
+
+    def _delete_instance(self, request, name):
+        key = (self._project(request), name)
+        instance = self.instances.get(key)
+        if instance is None:
+            return _error(404, "Instance not found")
+        if instance["status"] == "Running":
+            return _error(400, "Instance is running")
+        if "Deleting instance" not in self.hold:
+            del self.instances[key]
+        return self._operation("Deleting instance")
+
+    def _instance_state(self, request, name):
+        instance = self.instances.get((self._project(request), name))
+        if instance is None:
+            return _error(404, "Instance not found")
+        network = {}
+        if instance["status"] == "Running":
+            network = {"eth0": {"addresses": [
+                {"family": "inet", "address": instance["address"], "netmask": "24",
+                 "scope": "global"},
+                {"family": "inet6", "address": "fe80::1", "netmask": "64", "scope": "link"}]}}
+        running = instance["status"] == "Running"
+        if running:
+            network["eth0"].update(host_name="veth1a2b", state="up", mtu=1500)
+            network["eth0"]["counters"] = {"bytes_received": 1000, "bytes_sent": 500,
+                                           "packets_received": 10, "packets_sent": 5,
+                                           "errors_received": 0, "errors_sent": 0,
+                                           "packets_dropped_inbound": 2,
+                                           "packets_dropped_outbound": 0}
+        return _sync({"status": instance["status"], "network": network,
+                      "pid": 4242 if running else 0, "processes": 7 if running else 0,
+                      "cpu": {"usage": 123_000_000 if running else 0},
+                      "memory": {"usage": 50 * 2**20 if running else 0,
+                                 "usage_peak": 60 * 2**20, "total": 0},
+                      "disk": {"root": {"usage": 300 * 2**20}}})
+
+    def _change_state(self, request, name):
+        instance = self.instances.get((self._project(request), name))
+        if instance is None:
+            return _error(404, "Instance not found")
+        action = json.loads(request.content)["action"]
+        description = {"start": "Starting instance", "stop": "Stopping instance",
+                       "restart": "Restarting instance", "freeze": "Freezing instance",
+                       "unfreeze": "Unfreezing instance"}[action]
+        if description not in self.hold:
+            instance["status"] = {"stop": "Stopped", "freeze": "Frozen"}.get(action, "Running")
+        return self._operation(description)
+
+    def _push_file(self, request, name):
+        project = self._project(request)
+        if (project, name) not in self.instances:
+            return _error(404, "Instance not found")
+        path = request.url.params["path"]
+        self.files[(project, name, path)] = {
+            "content": request.content, "mode": request.headers.get("X-Incus-mode"),
+            "uid": request.headers.get("X-Incus-uid"), "gid": request.headers.get("X-Incus-gid")}
+        return _sync({})
+
+    def _exec(self, request, name):
+        instance = self.instances.get((self._project(request), name))
+        if instance is None:
+            return _error(404, "Instance not found")
+        if instance["status"] != "Running":
+            return _error(400, "Instance is not running")
+        command = json.loads(request.content)["command"]
+        self.execs.append((name, command))
+        ruled = self.exec_rules(name, command) if self.exec_rules else None
+        if ruled is not None:
+            code, stderr = ruled
+        else:
+            returns = self.exec_returns.get(name, [0])
+            code, stderr = (returns.pop(0) if len(returns) > 1 else returns[0]), ""
+        log = f"/1.0/instances/{name}/logs/exec-output/exec_{len(self.execs)}.stderr"
+        self.logs[log] = stderr
+        return self._operation("Executing command",
+                               metadata={"return": code, "output": {"2": log}})
+
+    def _exec_log(self, request, name, file):
+        text = self.logs.get(request.url.path)
+        if text is None:
+            return _error(404, "Log not found")
+        return httpx.Response(200, text=text)
+
+    def _console(self, request, name):
+        if (self._project(request), name) not in self.instances:
+            return _error(404, "Instance not found")
+        return httpx.Response(200, text=f"booting {name}\nready\n")
+
+    def _list_logs(self, request, name):
+        if (self._project(request), name) not in self.instances:
+            return _error(404, "Instance not found")
+        return _sync([f"/1.0/instances/{name}/logs/{log}" for log in ("lxc.log", "lxc.conf")])
+
+    def _instance_log(self, request, name, log):
+        if (self._project(request), name) not in self.instances or log not in ("lxc.log",
+                                                                               "lxc.conf"):
+            return _error(404, "Not found")
+        if log == "lxc.conf":
+            return httpx.Response(200, text="lxc.environment = TOKEN=s3cr3t\n")
+        return httpx.Response(200, text=f"lxc {name} 20261013 WARN start\x1b[0m\n")
+
+    def _list_images(self, request):
+        if self.images_error:
+            return _error(500, self.images_error)
+        if request.url.params.get("all-projects") == "true":
+            return _sync(self.images)
+        return _sync([i for i in self.images if i["project"] == self._project(request)])
+
+    def _pull_image(self, request):
+        project = self._project(request)
+        if project not in self.projects:
+            return _error(404, "Project not found")
+        source = json.loads(request.content)["source"]
+        self.images.append({
+            "fingerprint": f"{len(self.images):064x}", "project": project, "size": 1,
+            "type": source["image_type"], "cached": False, "auto_update": True,
+            "aliases": [], "update_source": source, "properties": {},
+            "created_at": None, "last_used_at": None})
+        return self._operation("Downloading image")
+
+    def _delete_image(self, request, fingerprint):
+        found = [i for i in self.images
+                 if i["fingerprint"] == fingerprint and i["project"] == self._project(request)]
+        if not found:
+            return _error(404, "Image not found")
+        self.images.remove(found[0])
+        return self._operation("Deleting image")
+
+    def _patch_warning(self, request, uuid):
+        warning = next((w for w in self.warnings if w["uuid"] == uuid), None)
+        if warning is None:
+            return _error(404, "Warning not found")
+        warning["status"] = json.loads(request.content)["status"]
+        return _sync({})
+
+    def _list_snapshots(self, request, name):
+        return _sync(self.snapshots.get((self._project(request), name), []))
+
+    def _create_snapshot(self, request, name):
+        key = (self._project(request), name)
+        if key not in self.instances:
+            return _error(404, "Instance not found")
+        body = json.loads(request.content)
+        self.snapshots.setdefault(key, []).append(
+            {"name": body["name"], "created_at": "2026-10-13T00:00:00Z", "stateful": False})
+        return self._operation("Snapshotting instance")
+
+    def _delete_snapshot(self, request, name, snapshot):
+        key = (self._project(request), name)
+        listed = self.snapshots.get(key, [])
+        if not any(s["name"] == snapshot for s in listed):
+            return _error(404, "Snapshot not found")
+        self.snapshots[key] = [s for s in listed if s["name"] != snapshot]
+        return self._operation("Deleting snapshot")
+
+    def _post_instance(self, request, name):
+        """Rename, or migrate to `?target=`. Both refused while running, as Incus does."""
+        key = (self._project(request), name)
+        instance = self.instances.get(key)
+        if instance is None:
+            return _error(404, "Instance not found")
+        if instance["status"] == "Running":
+            return _error(400, "Renaming or migrating a running instance is not allowed")
+        body = json.loads(request.content)
+        if body.get("migration"):
+            instance["location"] = request.url.params["target"]
+            return self._operation("Migrating instance")
+        del self.instances[key]
+        instance["name"] = body["name"]
+        self.instances[(key[0], body["name"])] = instance
+        return self._operation("Renaming instance")
+
+    def _list_backups(self, request, name):
+        key = (self._project(request), name)
+        if key not in self.instances:
+            return _error(404, "Instance not found")
+        return _sync(self.backups.get(key, []))
+
+    def _create_backup(self, request, name):
+        key = (self._project(request), name)
+        body = json.loads(request.content)
+        self.backups.setdefault(key, []).append(
+            {"name": body["name"], "created_at": "2026-10-13T10:00:00Z",
+             "expires_at": body["expires_at"], "instance_only": body["instance_only"]})
+        return self._operation("Backing up instance")
+
+    def _delete_backup(self, request, name, backup):
+        listed = self.backups.get((self._project(request), name), [])
+        if not any(b["name"] == backup for b in listed):
+            return _error(404, "Backup not found")
+        listed[:] = [b for b in listed if b["name"] != backup]
+        return self._operation("Deleting backup")
+
+    def _export_backup(self, request, name, backup):
+        listed = self.backups.get((self._project(request), name), [])
+        if not any(b["name"] == backup for b in listed):
+            return _error(404, "Backup not found")
+        return httpx.Response(200, content=b"\x1f\x8b" + b"tarball" * 1000,
+                              headers={"Content-Type": "application/octet-stream"})
+
+    def _console_vga(self, request, name):
+        instance = self.instances.get((self._project(request), name))
+        if instance is None:
+            return _error(404, "Instance not found")
+        if json.loads(request.content).get("type") != "vga" or \
+                instance["type"] != "virtual-machine":
+            return _error(400, "VGA console is only supported by virtual machines")
+        return self._operation("Showing console", metadata={
+            "fds": {"0": "data-secret", "control": "control-secret"}})
+
+    def _rebuild(self, request, name):
+        instance = self.instances.get((self._project(request), name))
+        if instance is None:
+            return _error(404, "Instance not found")
+        self.rebuilt.append((name, json.loads(request.content)["source"]))
+        return self._operation("Rebuilding instance")
+
+    def _put_instance(self, request, name):
+        key = (self._project(request), name)
+        instance = self.instances.get(key)
+        if instance is None:
+            return _error(404, "Instance not found")
+        body = json.loads(request.content)
+        if "restore" in body:
+            if not any(s["name"] == body["restore"] for s in self.snapshots.get(key, [])):
+                return _error(400, "Snapshot not found")
+            self.restored.append((name, body["restore"]))
+            return self._operation("Restoring snapshot")
+        config = dict(body.get("config") or {})
+        dropped = [k for k in instance["config"] if k.startswith("volatile.") and k not in config]
+        if dropped:
+            # What Incus answers when a PUT leaves out a volatile key (measured 2026-10-13).
+            return self._operation("Updating instance", ok=False,
+                                   err="Volatile idmap keys can't be deleted by the user")
+        instance["config"] = config
+        instance["devices"] = dict(body.get("devices") or {})
+        return self._operation("Updating instance")
+
+    def _read_file(self, request, name):
+        project = self._project(request)
+        if (project, name) not in self.instances:
+            return _error(404, "Instance not found")
+        path = request.url.params["path"].rstrip("/")
+        found = self.files.get((project, name, path))
+        if found is not None and path.startswith(("/sys/", "/proc/")):
+            return _pseudo_file(found["content"])
+        if found is not None:
+            return httpx.Response(200, content=found["content"], headers={
+                "X-Incus-type": "file", "X-Incus-mode": found["mode"] or "0644",
+                "X-Incus-uid": found["uid"] or "0", "X-Incus-gid": found["gid"] or "0"})
+        prefix = path + "/"
+        entries = sorted({key[2][len(prefix):].split("/")[0] for key in self.files
+                          if key[:2] == (project, name) and key[2].startswith(prefix)})
+        if entries or path in ("/etc", "/etc/caddy"):
+            return httpx.Response(200, json={"type": "sync", "metadata": entries},
+                                  headers={"X-Incus-type": "directory"})
+        return _error(404, "Path not found")
+
+    def _delete_file(self, request, name):
+        key = (self._project(request), name, request.url.params["path"])
+        if key not in self.files:
+            return _error(404, "Path not found")
+        del self.files[key]
+        return _sync({})
+
+    def _wait(self, request, op_id):
+        operation = self.operations.get(op_id)
+        if operation is None or operation["description"] in self.vanish:
+            return _error(404, "Operation not found")
+        return _sync(operation)

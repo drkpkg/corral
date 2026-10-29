@@ -1,0 +1,13 @@
+{
+  "body": {
+    "error": "The cluster already has a member with name: corral-lab-1",
+    "error_code": 500,
+    "metadata": null,
+    "operation": "",
+    "status": "",
+    "status_code": 0,
+    "type": "error"
+  },
+  "etag": null,
+  "http_status": 500
+}

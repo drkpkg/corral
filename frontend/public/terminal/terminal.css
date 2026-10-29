@@ -1,0 +1,11 @@
+/* The terminal page (ADR 0015): its own document, so xterm.js's inline styles are allowed here
+   and nowhere in the panel. */
+html, body { margin: 0; height: 100%; background: #1b2430; color: #e6eef6;
+  font-family: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif; }
+body { display: flex; flex-direction: column; }
+header { display: flex; gap: 1rem; align-items: baseline; padding: 0.5rem 1rem;
+  border-bottom: 1px solid #2f3b4b; font-size: 0.8125rem; }
+header strong { font-family: ui-monospace, "IBM Plex Mono", monospace; font-weight: 500; }
+#status { color: #9fb0c3; }
+#status.ended { color: #f2b8c0; }
+main { flex: 1; min-height: 0; padding: 0.5rem; }

@@ -1,0 +1,55 @@
+{
+  "body": {
+    "error": "",
+    "error_code": 0,
+    "metadata": [
+      {
+        "config": {},
+        "description": "",
+        "driver": "btrfs",
+        "locations": [
+          "corral-lab-2"
+        ],
+        "name": "default",
+        "status": "Created",
+        "used_by": [
+          "/1.0/images/7aa4e23f890563997150382e8c6446c5eea76de86a9964a35ec7e2b60354c6ac?target=corral-lab-2",
+          "/1.0/profiles/default",
+          "/1.0/storage-pools/default/volumes/custom/b-data?project=team-b&target=corral-lab-2"
+        ]
+      },
+      {
+        "config": {},
+        "description": "",
+        "driver": "dir",
+        "locations": [
+          "corral-lab-2"
+        ],
+        "name": "dirpool",
+        "status": "Created",
+        "used_by": [
+          "/1.0/instances/gb-like"
+        ]
+      },
+      {
+        "config": {},
+        "description": "",
+        "driver": "btrfs",
+        "locations": [
+          "corral-lab-2"
+        ],
+        "name": "looppool",
+        "status": "Created",
+        "used_by": [
+          "/1.0/storage-pools/looppool/volumes/custom/nosize?target=corral-lab-2"
+        ]
+      }
+    ],
+    "operation": "",
+    "status": "Success",
+    "status_code": 200,
+    "type": "sync"
+  },
+  "etag": null,
+  "http_status": 200
+}
