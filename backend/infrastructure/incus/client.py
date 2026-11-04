@@ -163,8 +163,10 @@ class IncusClient:
     def _request(self, method: str, path: str, *, scope: Scope | None = None,
                  params: dict | None = None, json=None, content: bytes | None = None,
                  headers: dict | None = None, timeout: float | None = None,
-                 stream: bool = False) -> httpx.Response:
-        """`stream=True` leaves the body unread: the caller reads it and closes the response."""
+                 stream: bool = False, address: str | None = None) -> httpx.Response:
+        """`stream=True` leaves the body unread: the caller reads it and closes the response.
+        `address` sends the request to that member only, with no failover: another member
+        would answer for itself."""
         if "?" in path:
             raise ScopeError(f"query strings go in params, not in the path: {path}")
         params = dict(params or {})
@@ -180,9 +182,14 @@ class IncusClient:
                 raise ScopeError(f"{method} {path}: an all-projects Scope is read-only")
             params.update(scope.params())
 
-        for attempt in range(len(self._addresses)):
-            index = (self._current + attempt) % len(self._addresses)
-            url = self._addresses[index] + path
+        if address is None:
+            count = len(self._addresses)
+            indexes = [(self._current + attempt) % count for attempt in range(count)]
+            tries = [(index, self._addresses[index]) for index in indexes]
+        else:
+            tries = [(None, address)]
+        for index, base in tries:
+            url = base + path
             log.debug("incus %s %s", method, path)
             try:
                 request = self._http.build_request(method, url, params=params, json=json,
@@ -192,19 +199,22 @@ class IncusClient:
             except httpx.ConnectError as error:
                 if "CERTIFICATE_VERIFY_FAILED" in str(error):
                     raise CertificateMismatch(
-                        f"{self._addresses[index]} does not present the pinned certificate"
+                        f"{base} does not present the pinned certificate"
                     ) from None
-                log.warning("incus member %s unreachable; trying the next", self._addresses[index])
+                log.warning("incus member %s unreachable; trying the next", base)
                 continue
             except httpx.ConnectTimeout:
-                log.warning("incus member %s unreachable; trying the next", self._addresses[index])
+                log.warning("incus member %s unreachable; trying the next", base)
                 continue
             except httpx.HTTPError as error:
                 lost = type(error).__name__
                 raise IncusUnreachable(f"{method} {path}: the answer was lost ({lost}); "
                                        f"the outcome is unknown") from None
-            self._current = index
+            if index is not None:
+                self._current = index
             return response
+        if address is not None:
+            raise IncusUnreachable(f"{method} {path}: member {address} did not answer")
         raise IncusUnreachable(f"{method} {path}: no member answered")
 
     def _call(self, method: str, path: str, **kwargs):
@@ -239,9 +249,9 @@ class IncusClient:
     def members(self) -> list[dict]:
         return self._call("GET", f"{API}/cluster/members", params={"recursion": 1}).data
 
-    def _check_member(self, member: str) -> None:
+    def _check_member(self, member: str) -> dict:
         try:
-            self._call("GET", f"{API}/cluster/members/{_seg(member)}")
+            return self._call("GET", f"{API}/cluster/members/{_seg(member)}").data
         except NotFound:
             raise ScopeError(f"cluster member {member!r} does not exist") from None
 
@@ -830,9 +840,18 @@ class IncusClient:
     def volume_state(self, scope: Scope, pool: str, volume_type: str, name: str) -> dict:
         """`usage` of one volume: `total` is its quota (0 when none), and `used` is absent when
         the driver cannot measure it (dir; btrfs without a quota). Image volumes have no state:
-        Incus answers 400 "Invalid storage volume type" (measured 2026-10-12)."""
+        Incus answers 400 "Invalid storage volume type" (measured 2026-10-12).
+
+        Asked through another member, Incus does not follow `?target=` for a custom volume's
+        state: it looks for the volume on itself and answers 404 (gb and Rocket, 2026-11-04). So
+        a targeted read goes to the target member's own address."""
         path = f"{API}/storage-pools/{_seg(pool)}/volumes/{_seg(volume_type)}/{_seg(name)}/state"
-        return self._call("GET", path, scope=scope).data
+        if scope.target is None:
+            return self._call("GET", path, scope=scope).data
+        address = self._check_member(scope.target).get("url")
+        if not address:
+            raise IncusError(0, f"cluster member {scope.target!r} has no address", "GET", path)
+        return self._call("GET", path, scope=scope, address=address).data
 
     def create_volume(self, scope: Scope, owner: Owner, pool: str, name: str, *, size: str,
                       config: dict | None = None) -> None:

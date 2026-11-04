@@ -34,6 +34,10 @@ OSaaS's agent calls the `incus` CLI through `subprocess`. Secrets passed as
   the same answer as for an absent instance. An unknown target is ignored when listing instances,
   and refused when listing volumes (measured 2026-10-12). Without the check, a mistyped project
   would read as "nothing exists".
+- **A custom volume's state is read on its own member.** Sent to another member, `?target=` is
+  not followed for it: the member looks on itself and answers 404 (measured on gb, 2026-11-04).
+  So the client sends a targeted volume state to the member's own `url`, and never fails over
+  to another member for it.
 - **The server certificate is pinned**, not checked by hostname. An Incus certificate names the
   host and loopback, not the addresses it is reached by. The client trusts exactly the
   certificate the cluster presents, and that certificate changes on `cluster enable` (ADR 0010).

@@ -132,6 +132,13 @@ class SimulatedIncus:
     def _project(self, request):
         return request.url.params.get("project", "default")
 
+    def _answering(self, request):
+        """The member whose address the request was sent to."""
+        for member in self.members:
+            if httpx.URL(member["url"]).host == request.url.host:
+                return member["server_name"]
+        return self.member
+
     def sent(self, method):
         return [r for r in self.requests if r.method == method]
 
@@ -312,7 +319,7 @@ class SimulatedIncus:
         pool = self.pools[name]
         config = dict(pool["config"]) if with_member_config else {}
         return {"name": name, "driver": pool["driver"], "config": config,
-                "locations": [self.member], "status": "Created"}
+                "locations": [m["server_name"] for m in self.members], "status": "Created"}
 
     def _list_pools(self, request):
         return _sync([self._pool_entry(n, False) for n in self.pools])
@@ -340,7 +347,8 @@ class SimulatedIncus:
         for (vproject, vpool, name), volume in self.volumes.items():
             if vpool == pool and (all_projects or vproject == project):
                 listed.append({"name": name, "type": "custom", "project": vproject,
-                               "location": self.member, "config": dict(volume["config"]),
+                               "location": volume.get("location", self.member),
+                               "config": dict(volume["config"]),
                                "used_by": []})
         for (iproject, name), instance in self.instances.items():
             root = instance["devices"].get("root") or {}
@@ -354,7 +362,8 @@ class SimulatedIncus:
         key = (self._project(request), pool, body["name"])
         if key in self.volumes:
             return _error(409, "Volume by that name already exists")
-        self.volumes[key] = {"config": dict(body.get("config") or {})}
+        self.volumes[key] = {"config": dict(body.get("config") or {}),
+                             "location": request.url.params.get("target", self.member)}
         return _sync({})
 
     def _get_volume(self, request, pool, name):
@@ -362,7 +371,7 @@ class SimulatedIncus:
         if volume is None:
             return _error(404, "Storage volume not found")
         return _sync({"name": name, "type": "custom", "config": dict(volume["config"]),
-                      "location": self.member}, etag="v1")
+                      "location": volume.get("location", self.member)}, etag="v1")
 
     def _delete_volume(self, request, pool, name):
         key = (self._project(request), pool, name)
@@ -379,7 +388,9 @@ class SimulatedIncus:
         project = self._project(request)
         if type_ == "custom":
             volume = self.volumes.get((project, pool, name))
-            if volume is None:
+            # Incus 7.5.1 looks for a custom volume's state on the member asked, whatever
+            # ?target= says (gb and Rocket, 2026-11-04).
+            if volume is None or volume.get("location", self.member) != self._answering(request):
                 return _error(404, "Storage volume not found")
             size = volume["config"].get("size", "0GiB")
         else:

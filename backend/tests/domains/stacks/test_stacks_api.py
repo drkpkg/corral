@@ -195,6 +195,15 @@ def test_a_plan_is_refused_when_capacity_is_unknown(put, plan, sim):
     assert any("unknown" in p for p in plan(expect=409)["problems"])
 
 
+def test_a_volume_on_another_member_is_counted_where_it_lives(put, plan, sim):
+    sim.members.append({**sim.members[0], "server_name": "node02",
+                        "url": "https://192.0.2.11:8443", "roles": []})
+    sim.volumes[("default", "corral", "other-data")] = {"config": {"size": "1GiB"},
+                                                         "location": "node02"}
+    put(MANIFEST.replace("member: node01", "member: node02"))
+    assert plan()["member"] == "node02"
+
+
 def test_a_plan_is_refused_without_the_clusters_stack_pool(put, plan, stacks_app):
     from domains.cluster.models import Cluster
     with stacks_app.app_context():

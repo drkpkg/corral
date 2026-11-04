@@ -155,6 +155,21 @@ def test_the_cluster_domain_reads_the_lab(incus):
     assert any(i["name"] == "gb-like" and not i["managed"] for i in inventory["instances"])
 
 
+def test_a_custom_volume_state_is_read_on_every_member(incus, stack):
+    """Through another member, Incus answers 404 for a custom volume's state whatever
+    `?target=` says (gb and Rocket, 2026-11-04). It needs two members to mean anything."""
+    owner = Owner(stack=stack, revision=1, service="lab")
+    for member in incus.members():
+        scope = incus.scope("default", target=member["server_name"])
+        name = _name("lab-state")
+        incus.create_volume(scope, owner, POOL, name, size="1GiB")
+        try:
+            state = incus.volume_state(scope, POOL, "custom", name)
+            assert state["usage"]["total"] == 2**30
+        finally:
+            incus.delete_volume(scope, owner, POOL, name)
+
+
 def test_a_loop_pool_grows_and_never_shrinks(incus):
     from domains.cluster.sizes import format_size, parse_size
     from infrastructure.incus import IncusError

@@ -48,6 +48,8 @@ For the measurements below, Incus 7.5.1 comes from the Zabbly stable repository
 
 | 1.4.5 | A bare VM joins through corral's join script | `corral-lab-2` joined `corral-lab-1` in 62 s, install included: `ONLINE`, `database-standby`, both https addresses set to its own, the loop pool at the size given. A join token is a running `token` operation (3 h); a second one for the same name cancels the first; a name already in the cluster gets 500. Every refusal changed nothing. | 0001 |
 
+| extra | A custom volume's state across members (gb's `node01` and `Rocket`, Incus 7.5.1, 2026-11-04) | `GET /1.0/storage-pools/<p>/volumes/custom/<v>/state?target=<m>` sent to another member answers 404 "Storage volume not found", both ways: `?target=` is not followed, and the member looks on itself. The same request sent to `<m>` answers. A container volume's state, and a custom volume's config, are followed. So the client reads a targeted volume state at the member's own `url`, with no failover; without it, every plan on the second member was refused on an unknown free capacity (its ingress volume). `test_lab.py` covers it with two members. | 0002, 0008 |
+
 Not measured yet: 0.2, 0.3, 0.5 and 0.8 (quorum, upgrades, metrics across members, moves). They
 need two or three members, and the first install has one.
 

@@ -274,6 +274,43 @@ def test_a_lost_answer_is_unknown_and_never_resent(scope, fake):
     assert len(sent) == 1
 
 
+# -- volume state: read on the member that holds the volume ------------------------------------
+
+STATE = "/1.0/storage-pools/default/volumes/custom/b-data/state"
+
+
+def test_a_targeted_volume_state_is_read_on_its_member(fake):
+    fake.routes[("GET", STATE)] = "state_default_b-data"
+    incus = client_for(fake)
+    state = incus.volume_state(incus.scope("default", target="corral-lab-2"), "default", "custom",
+                               "b-data")
+    assert state["usage"]["total"] > 0
+    request = fake.requests[-1]
+    assert request.url.path == STATE
+    assert (request.url.host, request.url.port) == ("10.42.0.190", 8443)
+    assert request.url.params["target"] == "corral-lab-2"
+
+
+def test_an_untargeted_volume_state_goes_where_everything_else_does(fake):
+    fake.routes[("GET", STATE)] = "state_default_b-data"
+    incus = client_for(fake)
+    incus.volume_state(incus.scope("default"), "default", "custom", "b-data")
+    assert fake.requests[-1].url.host == "incus.test"
+
+
+def test_a_member_that_cannot_be_reached_is_not_replaced_by_another(fake):
+    def transport(request):
+        if request.url.host == "10.42.0.190":
+            raise httpx.ConnectError("refused", request=request)
+        return fake(request)
+    incus = IncusClient(["https://a.test:8443", "https://b.test:8443"], client_cert="",
+                        client_key="", server_cert="", transport=httpx.MockTransport(transport))
+    scope = incus.scope("default", target="corral-lab-2")
+    with pytest.raises(IncusUnreachable, match="10.42.0.190"):
+        incus.volume_state(scope, "default", "custom", "b-data")
+    assert all(r.url.path != STATE for r in fake.requests)
+
+
 # -- files, exec, profiles, networks (PLAN 2.3) -------------------------------------------------
 
 SYNC_EMPTY = {"http_status": 200, "body": {"type": "sync", "status": "Success",

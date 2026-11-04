@@ -13,6 +13,13 @@ def fixture(name: str) -> dict:
     return json.loads((FIXTURES / f"{name}.json").read_text())
 
 
+def _member(name: str) -> dict:
+    """One member as GET /1.0/cluster/members/<name> answers, from the recorded list."""
+    record = fixture("cluster_members")
+    member = next(m for m in record["body"]["metadata"] if m["server_name"] == name)
+    return {**record, "body": {**record["body"], "metadata": member}}
+
+
 class FakeIncus:
     """Routes (method, path) to a recorded fixture, and keeps every request it was sent."""
 
@@ -20,7 +27,7 @@ class FakeIncus:
         self.routes = {
             ("GET", "/1.0"): "server",
             ("GET", "/1.0/cluster/members"): "cluster_members",
-            ("GET", "/1.0/cluster/members/corral-lab-2"): "server",
+            ("GET", "/1.0/cluster/members/corral-lab-2"): _member("corral-lab-2"),
             ("GET", "/1.0/cluster/members/nope"): "member_unknown",
             ("GET", "/1.0/projects/default"): "project_default",
             ("GET", "/1.0/projects/nope"): "project_unknown",
