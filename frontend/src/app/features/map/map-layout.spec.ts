@@ -103,6 +103,27 @@ describe('the cluster map layout', () => {
     ]);
   });
 
+  it('gives each host the instances it routes to, and each box the instances drawn in it', () => {
+    const map = layoutMap(input());
+    expect(map.hosts.map((h) => [h.id, h.targets])).toEqual([['host:shop.home.example', ['default/shop-web-a']]]);
+    expect(map.groups.find((g) => g.id === `stack:${SHOP.id}:node01`)!.nodes).toEqual(['default/shop-web-a']);
+    expect(map.members.find((m) => m.name === 'node01')!.nodes).toEqual(['default/ingress-node01-caddy', 'default/shop-web-a']);
+  });
+
+  it('carries what the monitor read, and keeps a memory with no limit apart from one not read', () => {
+    const map = layoutMap(input({
+      usage: {
+        'default/jellyfin': { cpu: 0.25, memory: null, unlimited: true, addresses: ['fd00::5', '10.42.0.60'] },
+        'default/shop-web-a': { cpu: null, memory: 0.5, addresses: [] },
+      },
+    }));
+    const jellyfin = map.nodes.find((n) => n.name === 'jellyfin')!;
+    const web = map.nodes.find((n) => n.name === 'shop-web-a')!;
+    expect([jellyfin.cpu, jellyfin.memory, jellyfin.memoryUnlimited, jellyfin.meta]).toEqual([0.25, null, true, '10.42.0.60']);
+    expect([web.cpu, web.memory, web.memoryUnlimited, web.meta]).toEqual([null, 0.5, false, 'web · incusbr0']);
+    expect(map.nodes.find((n) => n.name === 'ghost')!.cpu).toBeNull();
+  });
+
   it('filters by member and hides the unmanaged', () => {
     const map = layoutMap(input({ filter: { project: null, member: 'node01', unmanaged: false } }));
     expect(map.members.map((m) => m.name)).toEqual(['node01']);

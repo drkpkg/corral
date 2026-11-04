@@ -128,8 +128,8 @@ not a picture.
 ## Mapa
 
 `/map` draws the cluster from what the panel already reads every 15 s (the inventory, the stacks,
-the members) and the live monitor. It shows; it never acts. A click opens the instance, the stack
-or the member.
+the members) and the live monitor. It shows; it never acts. A click selects; a double click, or
+the side panel's button, opens the instance, the stack or the member.
 
 - **Containment, not a graph layout.** A stack lives on one member (ADR 0008), so the map is nested
   boxes: a column per member (by name), inside it the stacks (the ingress first, then by name) and
@@ -142,9 +142,23 @@ or the member.
   between the two services' instances. Both come from the stack's **applied** revision (the
   `services` field of `GET /api/v1/stacks`): the map shows what runs, not what is written. A
   reference is declared, not measured traffic, and the legend says so.
-- **Networks** are a table under the map, not a line per NIC: the managed networks Incus lists and
+- **Networks** are a list in the side panel, not a line per NIC: the managed networks Incus lists and
   any host interface a NIC takes as `parent` (`networks` in the inventory, read from
   `expanded_devices`, so a profile's NIC counts). Hovering a network lights its instances.
+- **Usage on the drawing.** A member's header carries its CPU and RAM shares; each instance card
+  carries two bars, CPU and RAM against its own limit, coloured by the 75 % and 90 % thresholds.
+  A memory with no limit is striped and one not read is a dashed outline: neither is an empty
+  bar. The card's second line is the service and its first IPv4, or its networks when the
+  monitor has no address.
+- **Side panel.** With nothing selected it holds the summary (members, stacks, instances,
+  routes), the legend and the networks. A selection shows what it is and what it touches: an
+  instance's member, stack, service, addresses, usage, incoming routes and the references both
+  ways; a stack's revision and instances; a member's usage and stacks; a route's URL and
+  targets. Each name in it selects that item and brings it into view.
+- **Lighting.** Hovering or selecting an item lights it and what it touches and dims the rest;
+  a lit route's dashes run from the host towards the service (held still under reduced motion). The
+  search lights instances by name, service or stack, and hosts; Enter selects the first and
+  centres it.
 - **State.** Each box carries its status colour and shape family; "Sin datos" is grey and dashed,
   never "Detenida". A stack whose latest revision is not applied says "por aplicar". An instance on
   a member other than its stack's (an evacuation or a move) is drawn where it runs, with ⚠, and its

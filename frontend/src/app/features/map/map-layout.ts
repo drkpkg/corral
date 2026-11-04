@@ -1,6 +1,6 @@
 import { InventoryInstance, InventoryNetwork, Stack } from '../../core/api-types';
 import { t } from '../../core/i18n';
-import { Tone, present } from '../../shared/ui/status-pill.component';
+import { Shape, Tone, present } from '../../shared/ui/status-pill.component';
 
 /**
  * The cluster map's geometry (docs/design.md, "Mapa"), a pure function of what the panel already
@@ -10,28 +10,44 @@ import { Tone, present } from '../../shared/ui/status-pill.component';
  * change.
  */
 
-export const MARGIN = 16;
-export const COLUMN_WIDTH = 248;
-export const COLUMN_GAP = 48;
-const LANE_HEADER = 22;
-const HOST_HEIGHT = 24;
-const HOST_GAP = 6;
-const LANE_BOTTOM = 28;
-const MEMBER_HEADER = 44;
-const GROUP_INSET = 10;
-const GROUP_HEADER = 26;
-const GROUP_GAP = 10;
-const NODE_HEIGHT = 40;
-const NODE_GAP = 6;
-const MEMBER_BOTTOM = 12;
+export const MARGIN = 24;
+export const COLUMN_WIDTH = 304;
+export const COLUMN_GAP = 64;
+const LANE_HEADER = 30;
+const HOST_HEIGHT = 28;
+const HOST_GAP = 8;
+const LANE_BOTTOM = 40;
+export const MEMBER_HEADER = 76;
+const GROUP_INSET = 12;
+export const GROUP_HEADER = 32;
+const GROUP_GAP = 12;
+export const NODE_HEIGHT = 58;
+const NODE_GAP = 8;
+const MEMBER_BOTTOM = 14;
 /** Characters that fit a node's or a pill's line at the text sizes the page uses. */
-const NODE_CHARS = 30;
-const GROUP_CHARS = 24;
+const NODE_CHARS = 26;
+const META_CHARS = 36;
+const HOST_CHARS = 34;
+const GROUP_CHARS = 22;
 
 export interface MapMember {
   readonly name: string;
   /** NodeRow's status: online | offline | evacuated | degraded | unknown. */
   readonly status: string;
+  /** Shares 0..1 of the member's threads and memory; null when not measured. */
+  readonly cpu?: number | null;
+  readonly ram?: number | null;
+}
+
+/** What the live monitor read of an instance. */
+export interface InstanceUsage {
+  /** Share 0..1 of its CPU limit; null when not measured. */
+  readonly cpu: number | null;
+  /** Share 0..1 of its memory limit; null when not measured or without a limit. */
+  readonly memory: number | null;
+  /** Memory has no limit: nothing to measure a share against. */
+  readonly unlimited?: boolean;
+  readonly addresses: readonly string[];
 }
 
 export interface MapFilter {
@@ -45,8 +61,8 @@ export interface MapInput {
   readonly instances: readonly InventoryInstance[];
   readonly stacks: readonly Stack[];
   readonly networks: readonly InventoryNetwork[] | null;
-  /** CPU in percent of the instance's limit, by `project/name`; absent when not measured. */
-  readonly cpu?: Readonly<Record<string, number | null>>;
+  /** By `project/name`; absent when not measured. */
+  readonly usage?: Readonly<Record<string, InstanceUsage>>;
   readonly filter: MapFilter;
 }
 
@@ -58,11 +74,17 @@ export interface Box {
 }
 
 export interface MemberBox extends Box {
+  readonly id: string;               // member:<name>
   readonly name: string;
   readonly tone: Tone;
+  readonly shape: Shape;
   readonly label: string;
   readonly unknown: boolean;
   readonly count: number;
+  readonly cpu: number | null;
+  readonly ram: number | null;
+  /** The instances drawn in this column. */
+  readonly nodes: readonly string[];
 }
 
 export interface GroupBox extends Box {
@@ -70,8 +92,13 @@ export interface GroupBox extends Box {
   readonly label: string;
   /** null for the group of instances no stack owns. */
   readonly stack: string | null;
+  readonly stackId: string | null;
   readonly ingress: boolean;
   readonly tone: Tone;
+  readonly shape: Shape;
+  readonly member: string;
+  /** The instances drawn in this group. */
+  readonly nodes: readonly string[];
   /** The applied revision is not the latest: there is something to plan. */
   readonly drift: boolean;
   /** Drawn on a member that is not the stack's (ADR 0008): an evacuation or a move. */
@@ -84,17 +111,31 @@ export interface InstanceNode extends Box {
   readonly name: string;
   readonly label: string;
   readonly meta: string;
+  /** CT or VM. */
+  readonly kind: string;
   readonly tone: Tone;
+  readonly shape: Shape;
   readonly status: string;
   readonly unknown: boolean;
   readonly displaced: boolean;
   readonly networks: readonly string[];
+  readonly member: string;
+  readonly group: string;
+  readonly stack: string | null;
+  readonly service: string | null;
+  readonly cpu: number | null;
+  readonly memory: number | null;
+  readonly memoryUnlimited: boolean;
+  readonly addresses: readonly string[];
 }
 
 export interface HostNode extends Box {
   readonly id: string;               // host:<name>
+  readonly host: string;
   readonly label: string;
   readonly url: string;
+  /** The instances it routes to, whose member it is drawn above. */
+  readonly targets: readonly string[];
 }
 
 export type EdgeKind = 'route' | 'ref';
@@ -209,7 +250,8 @@ export function layoutMap(input: MapInput): MapLayout {
     // The lane's hosts above this column.
     (hostsByMember.get(memberName) ?? []).forEach((h, row) => {
       hosts.push({
-        id: `host:${h.host}`, label: truncate(h.host, NODE_CHARS), url: h.url,
+        id: `host:${h.host}`, host: h.host, label: truncate(h.host, HOST_CHARS), url: h.url,
+        targets: routed.filter((r) => r.host === h.host && r.member === memberName && r.stack.role !== 'ingress').map((r) => r.target).sort(),
         x: x + GROUP_INSET, y: MARGIN + LANE_HEADER + row * (HOST_HEIGHT + HOST_GAP),
         w: COLUMN_WIDTH - 2 * GROUP_INSET, h: HOST_HEIGHT,
       });
@@ -243,24 +285,28 @@ export function layoutMap(input: MapInput): MapLayout {
     for (const section of sections) {
       const groupY = y;
       let nodeY = groupY + GROUP_HEADER;
+      const groupId = section.stack ? `stack:${section.stack.id}:${memberName}` : `none:${memberName}`;
       for (const instance of section.members) {
         const id = keyOf(instance);
         const presentation = present('instance', instance.status);
         const displaced = !!section.stack?.member && section.stack.member !== instance.member;
-        const service = serviceOf.get(id)?.service;
-        const cpu = input.cpu?.[id];
+        const service = serviceOf.get(id)?.service ?? null;
+        const usage = input.usage?.[id];
+        const addresses = usage?.addresses ?? [];
         const meta = [
-          instance.type === 'virtual-machine' ? 'VM' : 'CT',
           service && service !== instance.name ? service : null,
-          cpu != null ? `${cpu.toFixed(0)} % CPU` : null,
-          instance.networks?.length ? instance.networks.join(', ') : null,
+          addresses.find((a) => !a.includes(':')) ?? addresses[0] ?? null,
+          addresses.length ? null : instance.networks?.join(', ') || null,
         ].filter(Boolean).join(' · ');
         const node: InstanceNode = {
           id, project: instance.project, name: instance.name,
-          label: truncate(instance.name, NODE_CHARS), meta: truncate(meta, NODE_CHARS + 8),
-          tone: presentation.tone, status: presentation.label,
+          label: truncate(instance.name, NODE_CHARS), meta: truncate(meta, META_CHARS),
+          kind: instance.type === 'virtual-machine' ? 'VM' : 'CT',
+          tone: presentation.tone, shape: presentation.shape, status: presentation.label,
           unknown: presentation.tone === 'unknown', displaced,
           networks: instance.networks ?? [],
+          member: memberName, group: groupId, stack: section.stack?.name ?? null, service,
+          cpu: usage?.cpu ?? null, memory: usage?.memory ?? null, memoryUnlimited: !!usage?.unlimited, addresses,
           x: x + 2 * GROUP_INSET, y: nodeY, w: COLUMN_WIDTH - 4 * GROUP_INSET, h: NODE_HEIGHT,
         };
         nodes.push(node);
@@ -271,14 +317,19 @@ export function layoutMap(input: MapInput): MapLayout {
         nodeY += NODE_HEIGHT + NODE_GAP;
       }
       const empty = section.members.length === 0;
-      const height = GROUP_HEADER + (empty ? 18 : section.members.length * (NODE_HEIGHT + NODE_GAP) - NODE_GAP) + GROUP_INSET;
+      const height = GROUP_HEADER + (empty ? 20 : section.members.length * (NODE_HEIGHT + NODE_GAP) - NODE_GAP) + GROUP_INSET;
       const stack = section.stack;
+      const stackLook = stack ? present('stack', stack.status) : null;
       groups.push({
-        id: stack ? `stack:${stack.id}:${memberName}` : `none:${memberName}`,
+        id: groupId,
         label: truncate(stack ? stack.name : t().map.noStack, GROUP_CHARS),
         stack: stack?.name ?? null,
+        stackId: stack?.id ?? null,
         ingress: stack?.role === 'ingress',
-        tone: stack ? present('stack', stack.status).tone : 'neutral',
+        tone: stackLook?.tone ?? 'neutral',
+        shape: stackLook?.shape ?? 'square',
+        member: memberName,
+        nodes: section.members.map(keyOf),
         drift: !!stack && stack.applied_revision != null && stack.applied_revision !== stack.latest_revision,
         displaced: !!stack?.member && stack.member !== memberName,
         x: x + GROUP_INSET, y: groupY, w: COLUMN_WIDTH - 2 * GROUP_INSET, h: height,
@@ -288,9 +339,12 @@ export function layoutMap(input: MapInput): MapLayout {
 
     const status = statusOf.get(memberName) ?? 'unknown';
     const presentation = present('member', status);
+    const measured = input.members.find((m) => m.name === memberName);
     members.push({
-      name: memberName, tone: presentation.tone, label: presentation.label,
+      id: `member:${memberName}`, name: memberName,
+      tone: presentation.tone, shape: presentation.shape, label: presentation.label,
       unknown: presentation.tone === 'unknown', count: mine.length,
+      cpu: measured?.cpu ?? null, ram: measured?.ram ?? null, nodes: sections.flatMap((section) => section.members.map(keyOf)),
       x, y: top, w: COLUMN_WIDTH, h: y - top - GROUP_GAP + MEMBER_BOTTOM,
     });
   });

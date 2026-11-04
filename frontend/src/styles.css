@@ -282,6 +282,26 @@
   transform-box: fill-box;
 }
 
+/* The map's lit routes: dashes running from the host towards the service. */
+@keyframes corral-flow {
+  to { stroke-dashoffset: -28; }
+}
+
+.corral-flow {
+  stroke-dasharray: 8 6;
+  animation: corral-flow 0.9s linear infinite;
+}
+
+/* A map item's focus is its own outline drawn in SVG: the global outline would box the group. */
+.corral-map-item:focus {
+  outline: none;
+}
+
+.corral-map-item:focus-visible > rect:first-of-type {
+  stroke: var(--color-accent);
+  stroke-width: 2px;
+}
+
 /* Loading placeholders pulse; with prefers-reduced-motion they hold still (below). */
 @keyframes corral-skeleton {
   0%, 100% { opacity: 1; }
