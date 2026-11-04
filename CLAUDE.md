@@ -41,6 +41,8 @@ Built so far:
 - the cluster map (`/map`): members, stacks, instances, routes and declared references, drawn from
   the inventory and the stacks' applied revisions (docs/design.md, "Mapa").
 - the panel in Spanish and English, chosen per browser (ADR 0019).
+- the remote image catalog: what images.linuxcontainers.org offers, searched and pulled from the
+  Imágenes page (docs/design.md, "Imágenes"). Custom images are a plan with open decisions (PLAN.md).
 
 The measurements are in `lab/README.md`. The order of the remaining work for the first install is
 the "First install" section of PLAN.md.

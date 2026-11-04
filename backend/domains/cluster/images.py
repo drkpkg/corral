@@ -3,21 +3,41 @@ The image cache (`/1.0/images`), every project: what each image is, its size, wh
 used and which instances were made from it. An admin deletes one to free its pool; no instance
 depends on it, and the next create downloads it again. An admin also pulls one ahead of a create,
 named as a manifest names it (`images:debian/13`, or an OCI reference).
+
+The remote catalog is what images.linuxcontainers.org offers, read from the server itself and kept
+for an hour: each product's latest build, whether it has a container and a VM image, and which
+cached images came from it.
 """
 
 import re
+import threading
+import time
 from contextlib import contextmanager
+from datetime import UTC, datetime
+from functools import lru_cache
 
+from flask import current_app
 from jsonschema import Draft202012Validator
 
 from domains.cluster.connection import incus_for, registered_cluster
 from domains.stacks import manifest
-from domains.stacks.planner import image_source
+from domains.stacks.planner import INCUS_IMAGES, image_source
+from infrastructure import simplestreams
 from infrastructure.incus import IncusError, IncusUnreachable, NotFound, Outcome, ScopeError
 from shared.problem_details import ProblemDetailError
 
 FINGERPRINT = re.compile(r"^[0-9a-f]{64}$")
 WAIT_SECONDS = 60
+CATALOG_SECONDS = 3600
+REFRESH_SECONDS = 60   # a refresh asked sooner is answered from what was read
+TRANSPORT = "corral_simplestreams_transport"   # tests set an httpx transport here
+# Incus names an architecture as the kernel does; simplestreams as Debian does.
+ARCHITECTURES = {"x86_64": "amd64", "aarch64": "arm64", "armv7l": "armhf", "i686": "i386",
+                 "ppc64le": "ppc64el", "s390x": "s390x", "riscv64": "riscv64",
+                 "loongarch64": "loong64"}
+
+_catalog: dict = {"read_at": 0.0, "fetched_at": None, "images": None}
+_catalog_lock = threading.Lock()
 
 
 def listed() -> dict:
@@ -50,6 +70,116 @@ def listed() -> dict:
         })
     shown.sort(key=lambda i: i["last_used_at"] or "", reverse=True)
     return {"status": "ok", "images": shown}
+
+
+def remote(refresh: bool = False) -> dict:
+    try:
+        fetched_at, catalog = _remote_catalog(refresh)
+    except simplestreams.CatalogUnreadable as error:
+        return {"status": "unknown", "reason": str(error), "server": INCUS_IMAGES, "images": []}
+    architectures, cached = _cluster_side()
+    shown = []
+    for entry in catalog:
+        local = None if cached is None else [
+            {key: image[key] for key in ("project", "fingerprint", "type")} for image in cached
+            if image["alias"] in entry["aliases"]
+            and image["architecture"] == entry["architecture"]]
+        shown.append({**entry, "local": local})
+    return {"status": "ok", "server": INCUS_IMAGES, "fetched_at": fetched_at,
+            "architectures": architectures, "images": shown}
+
+
+def _remote_catalog(refresh: bool) -> tuple[str, list[dict]]:
+    with _catalog_lock:
+        age = time.monotonic() - _catalog["read_at"]
+        if (_catalog["images"] is None or age >= CATALOG_SECONDS
+                or (refresh and age >= REFRESH_SECONDS)):
+            products = simplestreams.products(INCUS_IMAGES, current_app.extensions.get(TRANSPORT))
+            entries = [e for e in (_catalog_entry(p) for p in products.values()) if e]
+            entries.sort(key=lambda e: (e["os"].lower(), _descending(e["alias"]),
+                                        e["variant"] != "default", e["variant"],
+                                        e["architecture"] or ""))
+            _catalog.update(read_at=time.monotonic(), images=entries,
+                            fetched_at=datetime.now(UTC).isoformat())
+        return _catalog["fetched_at"], _catalog["images"]
+
+
+def forget_catalog() -> None:
+    with _catalog_lock:
+        _catalog.update(read_at=0.0, fetched_at=None, images=None)
+
+
+def _catalog_entry(product: dict) -> dict | None:
+    """A product's latest build. A container image needs `incus.tar.xz` and a root file system,
+    a VM image `incus.tar.xz` and a disk; a product with neither, or with no alias a manifest
+    accepts, is left out."""
+    versions = product.get("versions") or {}
+    accepted = _incus_reference()
+    aliases = [a for a in (product.get("aliases") or "").split(",")
+               if accepted.match(f"images:{a}")]
+    if not versions or not aliases:
+        return None
+    serial = max(versions)
+    items = {item.get("ftype"): item for item in (versions[serial].get("items") or {}).values()}
+    if "incus.tar.xz" not in items:
+        return None
+    root = items.get("squashfs") or items.get("root.tar.xz")
+    disk = items.get("disk-kvm.img")
+    if not root and not disk:
+        return None
+    return {
+        "alias": min(aliases, key=lambda a: (len(a), not re.search(r"\d", a), a)),
+        "aliases": aliases, "os": product.get("os") or aliases[0].split("/")[0],
+        "release": product.get("release"), "release_title": product.get("release_title"),
+        "variant": product.get("variant") or "default", "architecture": product.get("arch"),
+        "serial": serial, "built_at": _built_at(serial),
+        "container_size": root.get("size") if root else None,
+        "vm_size": disk.get("size") if disk else None,
+        "requirements": product.get("requirements") or {},
+    }
+
+
+def _built_at(serial: str) -> str | None:
+    try:
+        built = datetime.strptime(serial, "%Y%m%d_%H:%M").replace(tzinfo=UTC)
+    except ValueError:
+        return None
+    return built.isoformat()
+
+
+def _descending(alias: str) -> tuple:
+    """`ubuntu/26.04` before `ubuntu/24.04`, `alpine/edge` after the numbered releases."""
+    parts = re.split(r"(\d+)", alias)
+    return tuple((0, -int(p)) if p.isdigit() else (1, p) for p in parts if p)
+
+
+def _cluster_side() -> tuple[list[str] | None, list[dict] | None]:
+    """The members' architectures, as the catalog names them, and the cached images that came
+    from the catalog's server. None for what Incus did not answer: unknown, never empty."""
+    try:
+        with incus_for(registered_cluster()) as incus:
+            members = incus.members()
+            images = incus.images(incus.all_projects())
+    except (IncusError, IncusUnreachable):
+        return None, None
+    architectures = sorted({ARCHITECTURES.get(m.get("architecture"), m.get("architecture"))
+                            for m in members if m.get("architecture")})
+    server = INCUS_IMAGES.rstrip("/")
+    cached = [{"project": image.get("project"), "fingerprint": image.get("fingerprint"),
+               "type": image.get("type"), "alias": (image.get("update_source") or {}).get("alias"),
+               "architecture": ARCHITECTURES.get(image.get("architecture"),
+                                                 image.get("architecture"))}
+              for image in images
+              if ((image.get("update_source") or {}).get("server") or "").rstrip("/") == server]
+    return architectures or None, cached
+
+
+@lru_cache(maxsize=1)
+def _incus_reference() -> re.Pattern:
+    """The manifest's pattern for `image.incus`, so the catalog offers only what a plan accepts."""
+    branches = manifest.schema()["$defs"]["service"]["properties"]["image"]["oneOf"]
+    incus = next(b["properties"]["incus"] for b in branches if "incus" in b["properties"])
+    return re.compile(incus["pattern"])
 
 
 def _image_problems(image) -> list[str]:

@@ -256,6 +256,52 @@ booked-against-used view over time.
 3. Moving a stack between members (ADR 0008), and member evacuation as a reviewed list of moves.
 4. Templates: parametrised manifests that render into a stack. Odoo becomes one of them.
 
+## Custom images (to be defined)
+
+Asked for on 2026-11-04, as a plan only: several decisions are the operator's before any code.
+Done so far is the remote catalog on the Imágenes page (docs/design.md, "Imágenes"); a custom
+image would be a third tab there, and a third form of a service's `image`.
+
+What Incus gives, all through the REST API (ADR 0002):
+- `POST /1.0/images` with `source.type: instance` or `snapshot`: publish a stopped instance, or
+  one of its snapshots, as an image in a project, with aliases and free-form `properties`;
+- the same endpoint with a tarball in the body: an image built elsewhere (distrobuilder);
+- `PUT /1.0/images/<fp>` and `/1.0/images/aliases`: properties, `expires_at`, an alias moved to a
+  new build;
+- a cluster copies an image to the member that needs it (`cluster.images_minimal_replica`).
+
+A first shape, to confirm or change:
+1. A recipe is a document like a manifest, `kind: Image` (corral/v1), stored with revisions: a
+   base (`images:debian/13` or another recipe), the type, the architecture, and the steps (files,
+   packages, commands, cloud-init), validated by its own schema (ADR 0004).
+2. A build launches a builder instance from the base, runs the steps, stops it, publishes it with
+   the properties `user.corral.recipe` and `user.corral.build`, and deletes the builder. A build is
+   long work, so it runs on its own queue, never on `operations`, and every step is recorded.
+3. The image is ready only after a check: an instance from it boots and passes the recipe's probe.
+   Only then does the alias `corral/<recipe>` move to it.
+4. A manifest names it as `image: {local: <recipe>}` and the plan pins the build's fingerprint, so
+   a new build is a `replace` the next plan shows, never a silent change.
+5. Retention keeps the last N builds and any build an applied revision pins. Deleting one re-reads
+   its `user.corral.recipe` first (ADR 0009).
+
+To decide:
+- **How it is built**: from a builder instance (above), with distrobuilder, by uploading a
+  tarball, or more than one of these.
+- **Where a recipe lives**: its own kind with its own page, or a section of the stack manifest that
+  uses it.
+- **Containers, VMs or both.** A VM build publishes a disk; its first boot and its agent need to be
+  measured on the lab.
+- **What a stack follows**: a pinned build (above) or the alias's newest build, and whether the
+  drift sweep reports a newer build as drift.
+- **When it rebuilds**: by hand only, on a schedule, or when its base has a new build in the
+  catalog.
+- **Which project holds the images**: each stack's project, or one shared project
+  (`features.images=false` on the others).
+- **Secrets and network during a build.** A secret must never end up in the image; whether a build
+  may reach the internet, and through which ACL.
+- **OCI**: building from a Dockerfile, and a registry stack in the cluster, or left out.
+- **Sharing**: whether the cluster serves its images to other Incus servers (`public`), or not.
+
 ## Not planned
 
 - Multi-tenancy, a client portal and billing (ADR 0003).

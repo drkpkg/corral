@@ -191,7 +191,7 @@
                                     "description": "registry/repository:tag, such as docker.io/library/postgres:16.",
                                     "x-corral-change": "replace"}}},
             {"type": "object", "additionalProperties": false, "required": ["incus"],
-             "properties": {"incus": {"type": "string", "pattern": "^images:[a-z0-9._/-]+$",
+             "properties": {"incus": {"type": "string", "pattern": "^images:[A-Za-z0-9._/+-]+$",
                                       "description": "An image from images.linuxcontainers.org, such as images:debian/13.",
                                       "x-corral-change": "replace"}}}
           ]

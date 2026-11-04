@@ -25,6 +25,7 @@ import {
   Plan,
   PoolsView,
   PutStackResult,
+  RemoteImagesView,
   Revision,
   Stack,
   TrustView,
@@ -78,6 +79,7 @@ export class ApiService {
   hardware = (name: string) => this.get<Hardware>(`/cluster/members/${enc(name)}/hardware`);
   certificates = () => this.get<TrustView>('/cluster/certificates');
   images = () => this.get<ImagesView>('/cluster/images');
+  remoteImages = (refresh = false) => this.get<RemoteImagesView>(`/cluster/images/remote${refresh ? '?refresh=1' : ''}`);
   pullImage = (project: string, image: { incus: string } | { oci: string }, type: 'container' | 'vm') =>
     this.send<ImageActionResult>('POST', '/cluster/images', { project, image, type });
   deleteImage = (project: string, fingerprint: string) =>

@@ -247,6 +247,11 @@ export class NewInstancePage {
 
   constructor() {
     inject(DestroyRef).onDestroy(this.store.acquire());
+    // The image catalog opens this form with its choice (features/images).
+    const chosen = history.state as { image?: string; type?: 'container' | 'vm' } | null;
+    if (chosen?.image) {
+      this.draft = { ...this.draft, image: chosen.image, type: chosen.type ?? 'container' };
+    }
     effect(() => {
       const first = this.members()[0];
       if (first && !this.draft.member) {

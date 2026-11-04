@@ -1,112 +1,156 @@
-import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 
 import { apiErrorMessage } from '../../core/api-error';
-import { CachedImage, ImageActionResult, ImagesView } from '../../core/api-types';
+import { CachedImage, ImageActionResult, ImagesView, RemoteImage } from '../../core/api-types';
 import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { t } from '../../core/i18n';
 import { UNKNOWN, formatAbsolute, formatBytes, formatWhen } from '../../shared/format';
-import { CORRAL_UI, Pages, ToastService } from '../../shared/ui';
+import { CORRAL_UI, Pages, TabItem, ToastService } from '../../shared/ui';
 import { imageOf } from '../instances/new-instance';
+import { ImageKind, offeredTypes, reference } from './catalog';
+import { ImageCatalogComponent } from './catalog.component';
 
 /**
  * The images of every project: what Incus downloaded to create instances, and what an admin
  * pulled ahead of a create. No instance depends on its image, so deleting one only frees the pool.
+ * The remote catalog is the other tab: what can be pulled.
  */
 @Component({
   selector: 'corral-images',
-  imports: [FormsModule, RouterLink, ...CORRAL_UI],
+  imports: [FormsModule, RouterLink, ImageCatalogComponent, ...CORRAL_UI],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <corral-page-header [heading]="t().images.title">
-      <button corralButton type="button" (click)="load()" [busy]="loading()">{{ loading() ? t().common.refreshing : t().common.refresh }}</button>
+    <corral-page-header [heading]="t().images.title" [tip]="t().images.tip" [description]="summary()">
+      @if (tab() === 'cluster') {
+        <button corralButton type="button" (click)="load()" [busy]="loading()">{{ loading() ? t().common.refreshing : t().common.refresh }}</button>
+      }
+      @if (auth.can('admin')) {
+        <button corralButton="primary" type="button" (click)="openPull()">{{ t().images.pullOpen }}</button>
+      }
     </corral-page-header>
     @if (error()) {
-      <corral-alert tone="danger">{{ error() }}</corral-alert>
+      <corral-alert tone="danger">
+        <span>{{ error() }}</span>
+        <button corralButton size="sm" type="button" class="ml-auto" (click)="error.set('')">{{ t().common.close }}</button>
+      </corral-alert>
     }
 
-    @if (auth.can('admin')) {
-      <section class="rounded-panel border border-line bg-surface" [attr.aria-label]="t().images.pullHeading">
-        <div class="flex items-center gap-1 border-b border-line-soft px-5 py-3.5">
-          <h2 class="text-section">{{ t().images.pullHeading }}</h2>
-          <corral-tip [text]="t().images.pullTip" />
+    <corral-tabs [tabs]="tabs()" [(selected)]="tab" [label]="t().images.tabs" />
+
+    <!-- The catalog stays mounted once opened, so going back to it keeps the search. -->
+    @if (catalogOpened()) {
+      <div [class.hidden]="tab() !== 'catalog'">
+        <corral-image-catalog class="flex flex-col gap-5" (pull)="openPull($event.image, $event.type)" />
+      </div>
+    }
+
+    @if (tab() === 'cluster') {
+      <section class="overflow-hidden rounded-panel border border-line bg-surface" [attr.aria-label]="t().images.inCluster">
+        @if (images()?.status === 'unknown') {
+          <p class="px-5 py-4 text-small text-unknown">{{ t().common.noDataReason(images()?.reason ?? '') }}</p>
+        }
+        <div class="overflow-x-auto">
+          <table corralTable>
+            <thead>
+              <tr corralTr>
+                <th corralTh>{{ t().common.image }}</th><th corralTh>{{ t().common.type }}</th><th corralTh>{{ t().common.project }}</th>
+                <th corralTh class="text-right">{{ t().common.size }}</th><th corralTh>{{ t().images.lastUsed }}</th><th corralTh>{{ t().images.instancesMade }}</th>
+                @if (auth.can('admin')) { <th corralTh><span class="sr-only">{{ t().images.actions }}</span></th> }
+              </tr>
+            </thead>
+            <tbody>
+              @for (image of pages.items(); track image.project + image.fingerprint) {
+                <tr corralTr>
+                  <td corralTd>
+                    <span class="flex flex-col">
+                      <span class="flex items-center gap-2 font-medium">
+                        {{ image.description ?? dash }}
+                        @if (!image.cached) { <corral-badge tone="accent">{{ t().images.pulledBadge }}</corral-badge> }
+                      </span>
+                      <span class="font-mono text-meta text-muted" [title]="image.fingerprint">{{ image.fingerprint.slice(0, 12) }}{{ image.source ? ' · ' + image.source : '' }}</span>
+                    </span>
+                  </td>
+                  <td corralTd>{{ image.type === 'virtual-machine' ? t().common.vm : t().common.container }}</td>
+                  <td corralTd>{{ image.project }}</td>
+                  <td corralTd class="text-right">{{ bytes(image.size) }}</td>
+                  <td corralTd><time [attr.datetime]="image.last_used_at" [title]="absolute(image.last_used_at)">{{ when(image.last_used_at) }}</time></td>
+                  <td corralTd>
+                    @for (name of image.made_from; track name) {
+                      <a [routerLink]="['/instances', image.project, name]" class="mr-2 font-mono text-accent hover:underline">{{ name }}</a>
+                    } @empty { <span class="text-muted">{{ t().images.none }}</span> }
+                  </td>
+                  @if (auth.can('admin')) {
+                    <td corralTd class="text-right">
+                      <button corralButton="ghost" size="sm" type="button" (click)="deleting.set(image)">{{ t().common.deleteEllipsis }}</button>
+                    </td>
+                  }
+                </tr>
+              } @empty {
+                <tr corralTr>
+                  <td corralTd colspan="7" class="py-8 text-center text-muted">
+                    @if (images()) {
+                      <span class="flex flex-col items-center gap-3">
+                        {{ t().images.empty }}
+                        <button corralButton size="sm" type="button" (click)="tab.set('catalog')">{{ t().images.catalog }}</button>
+                      </span>
+                    } @else { {{ t().common.loading }} }
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
         </div>
-        <!-- The button drops by the label's height to line up with the inputs. -->
-        <form ngNativeValidate class="flex flex-wrap items-start gap-4 px-5 py-4" (ngSubmit)="pull()">
+        <corral-pager [pages]="pages" [label]="t().images.pages" />
+      </section>
+    }
+
+    <corral-dialog [heading]="t().images.pullHeading" [open]="pullOpen()" (closed)="pullOpen.set(false)">
+      <p class="text-small text-muted">{{ t().images.pullTip }}</p>
+      <form ngNativeValidate class="flex flex-col gap-4" (ngSubmit)="pull()">
+        @if (pullImage(); as image) {
+          <!-- From the catalog: the reference is the product's, only the type and the project are chosen. -->
+          <div class="flex flex-col gap-0.5 rounded-card border border-line-soft bg-sunken px-4 py-3">
+            <span class="font-medium">{{ image.os }} {{ image.release_title ?? image.release }}</span>
+            <span class="font-mono text-small text-muted">{{ pullReference }} · {{ image.architecture }}</span>
+          </div>
+          <fieldset class="flex flex-col gap-2">
+            <legend class="mb-1 text-small font-medium">{{ t().common.type }}</legend>
+            @for (kind of pullTypes; track kind) {
+              <label class="flex items-baseline gap-2 text-small">
+                <input type="radio" name="type" [value]="kind" [(ngModel)]="pullType" />
+                <span>{{ kind === 'vm' ? t().common.virtualMachine : t().common.container }}</span>
+                <span class="text-meta text-muted">{{ bytes(kind === 'vm' ? image.vm_size : image.container_size) }}</span>
+              </label>
+            }
+          </fieldset>
+        } @else {
           <corral-field [label]="t().common.image" controlId="pull-image" [hint]="t().common.imageHint">
-            <input corralControl id="pull-image" name="image" class="w-80 font-mono" required list="pull-images" [(ngModel)]="reference" />
-            <datalist id="pull-images">
-              @for (image of suggestions; track image) { <option [value]="image"></option> }
-            </datalist>
+            <input corralControl id="pull-image" name="image" class="font-mono" required autocomplete="off" [(ngModel)]="pullReference" />
           </corral-field>
+          <p class="-mt-2 text-meta text-muted">
+            {{ t().images.orCatalog }} <button type="button" class="font-medium text-accent hover:underline" (click)="toCatalog()">{{ t().images.catalogLink }}</button>.
+          </p>
           <corral-field [label]="t().common.type" controlId="pull-type">
-            <select corralControl id="pull-type" name="type" [(ngModel)]="type">
+            <select corralControl id="pull-type" name="type" [(ngModel)]="pullType">
               <option value="container">{{ t().common.container }}</option>
               <option value="vm">{{ t().common.virtualMachine }}</option>
             </select>
           </corral-field>
-          <corral-field [label]="t().common.project" controlId="pull-project">
-            <input corralControl id="pull-project" name="project" class="w-40 font-mono" required [(ngModel)]="project" />
-          </corral-field>
-          <div class="pt-6.5">
-            <button corralButton="primary" type="submit" [busy]="pulling()" [disabled]="pulling() || !reference || !project">
-              {{ pulling() ? t().images.pulling : t().common.download }}
-            </button>
-          </div>
-        </form>
-      </section>
-    }
-
-    <section class="overflow-hidden rounded-panel border border-line bg-surface" [attr.aria-label]="t().images.title">
-      @if (images()?.status === 'unknown') {
-        <p class="px-5 py-4 text-small text-unknown">{{ t().common.noDataReason(images()?.reason ?? '') }}</p>
-      }
-      <div class="overflow-x-auto">
-        <table corralTable>
-          <thead>
-            <tr corralTr>
-              <th corralTh>{{ t().common.image }}</th><th corralTh>{{ t().common.type }}</th><th corralTh>{{ t().common.project }}</th>
-              <th corralTh class="text-right">{{ t().common.size }}</th><th corralTh>{{ t().images.lastUsed }}</th><th corralTh>{{ t().images.instancesMade }}</th>
-              @if (auth.can('admin')) { <th corralTh><span class="sr-only">{{ t().images.actions }}</span></th> }
-            </tr>
-          </thead>
-          <tbody>
-            @for (image of pages.items(); track image.project + image.fingerprint) {
-              <tr corralTr>
-                <td corralTd>
-                  <span class="flex flex-col">
-                    <span class="flex items-center gap-2 font-medium">
-                      {{ image.description ?? dash }}
-                      @if (!image.cached) { <corral-badge tone="accent">{{ t().images.pulledBadge }}</corral-badge> }
-                    </span>
-                    <span class="font-mono text-meta text-muted" [title]="image.fingerprint">{{ image.fingerprint.slice(0, 12) }}{{ image.source ? ' · ' + image.source : '' }}</span>
-                  </span>
-                </td>
-                <td corralTd>{{ image.type === 'virtual-machine' ? t().common.vm : t().common.container }}</td>
-                <td corralTd>{{ image.project }}</td>
-                <td corralTd class="text-right">{{ bytes(image.size) }}</td>
-                <td corralTd><time [attr.datetime]="image.last_used_at" [title]="absolute(image.last_used_at)">{{ when(image.last_used_at) }}</time></td>
-                <td corralTd>
-                  @for (name of image.made_from; track name) {
-                    <a [routerLink]="['/instances', image.project, name]" class="mr-2 font-mono text-accent hover:underline">{{ name }}</a>
-                  } @empty { <span class="text-muted">{{ t().images.none }}</span> }
-                </td>
-                @if (auth.can('admin')) {
-                  <td corralTd class="text-right">
-                    <button corralButton="ghost" size="sm" type="button" (click)="deleting.set(image)">{{ t().common.deleteEllipsis }}</button>
-                  </td>
-                }
-              </tr>
-            } @empty {
-              <tr corralTr><td corralTd colspan="7" class="py-8 text-center text-muted">{{ images() ? t().images.empty : t().common.loading }}</td></tr>
-            }
-          </tbody>
-        </table>
-      </div>
-      <corral-pager [pages]="pages" [label]="t().images.pages" />
-    </section>
+        }
+        <corral-field [label]="t().common.project" controlId="pull-project">
+          <input corralControl id="pull-project" name="project" class="font-mono" required [(ngModel)]="pullProject" />
+        </corral-field>
+        <div class="flex justify-end gap-2">
+          <button corralButton type="button" (click)="pullOpen.set(false)">{{ t().common.cancel }}</button>
+          <button corralButton="primary" type="submit" [busy]="pulling()" [disabled]="pulling() || !pullReference || !pullProject">
+            {{ pulling() ? t().images.pulling : t().common.download }}
+          </button>
+        </div>
+      </form>
+    </corral-dialog>
 
     <corral-dialog [heading]="t().images.deleteHeading(deleting()?.description ?? '')" [open]="!!deleting()" (closed)="deleting.set(null)">
       @if (deleting(); as image) {
@@ -129,21 +173,45 @@ export class ImagesPage {
   protected readonly auth = inject(AuthService);
   protected readonly dash = UNKNOWN;
   protected readonly t = t;
-  protected readonly suggestions = ['images:debian/13', 'images:ubuntu/24.04', 'images:alpine/3.22', 'docker.io/library/nginx:1.27'];
+  private readonly catalog = viewChild(ImageCatalogComponent);
 
   protected readonly images = signal<ImagesView | null>(null);
   protected readonly pages = new Pages(computed(() => this.images()?.images ?? []));
+  protected readonly tab = signal('cluster');
+  protected readonly catalogOpened = signal(false);
+  protected readonly tabs = computed<TabItem[]>(() => [
+    { id: 'cluster', label: t().images.inCluster, count: this.images()?.status === 'ok' ? this.images()!.images.length : null },
+    { id: 'catalog', label: t().images.catalog },
+  ]);
+  protected readonly summary = computed(() => {
+    const view = this.images();
+    if (view?.status !== 'ok' || !view.images.length) {
+      return '';
+    }
+    const size = view.images.reduce((sum, i) => sum + (i.size ?? 0), 0);
+    return t().images.summary(view.images.length, formatBytes(size), view.images.filter((i) => !i.cached).length);
+  });
   protected readonly loading = signal(false);
   protected readonly busy = signal(false);
   protected readonly pulling = signal(false);
   protected readonly error = signal('');
   protected readonly deleting = signal<CachedImage | null>(null);
-  protected reference = '';
-  protected type: 'container' | 'vm' = 'container';
-  protected project = 'default';
+
+  protected readonly pullOpen = signal(false);
+  protected pullReference = '';
+  protected pullType: ImageKind = 'container';
+  protected pullProject = 'default';
+  /** A catalog product, with the types it offers; null for a reference typed by hand. */
+  protected readonly pullImage = signal<RemoteImage | null>(null);
+  protected pullTypes: ImageKind[] = [];
 
   constructor() {
     void this.load();
+    effect(() => {
+      if (this.tab() === 'catalog') {
+        this.catalogOpened.set(true);
+      }
+    });
   }
 
   protected async load(): Promise<void> {
@@ -158,15 +226,29 @@ export class ImagesPage {
     }
   }
 
+  protected openPull(image?: RemoteImage, type?: ImageKind): void {
+    this.pullImage.set(image ?? null);
+    this.pullTypes = image ? offeredTypes(image) : [];
+    this.pullReference = image ? reference(image) : '';
+    this.pullType = type ?? this.pullTypes[0] ?? 'container';
+    this.pullOpen.set(true);
+  }
+
+  protected toCatalog(): void {
+    this.pullOpen.set(false);
+    this.tab.set('catalog');
+  }
+
   protected async pull(): Promise<void> {
     this.pulling.set(true);
     this.error.set('');
     try {
-      const reference = this.reference.trim();
-      this.report(await this.api.pullImage(this.project, imageOf(reference), this.type), t().images.pulled(reference));
-      this.reference = '';
-      await this.load();
+      const reference = this.pullReference.trim();
+      this.report(await this.api.pullImage(this.pullProject, imageOf(reference), this.pullType), t().images.pulled(reference));
+      this.pullOpen.set(false);
+      await Promise.all([this.load(), this.catalog()?.load()]);
     } catch (error) {
+      this.pullOpen.set(false);
       this.error.set(apiErrorMessage(error, t().images.pullFailed));
     } finally {
       this.pulling.set(false);
@@ -180,7 +262,7 @@ export class ImagesPage {
       this.report(await this.api.deleteImage(image.project, image.fingerprint),
                   t().images.deleted(image.description ?? image.fingerprint.slice(0, 12)));
       this.deleting.set(null);
-      await this.load();
+      await Promise.all([this.load(), this.catalog()?.load()]);
     } catch (error) {
       this.error.set(apiErrorMessage(error, t().images.deleteFailed));
     } finally {

@@ -125,6 +125,28 @@ and Ajustes. Below 1024 px it stacks above the view. The old addresses `/invento
 redirect to Instancias and the Dashboard. Imágenes has a disc icon: an Incus image is an OS image,
 not a picture.
 
+## Imágenes
+
+Two tabs. **En el clúster** is the image cache of every project, with the instances made from each
+image; an admin pulls one by hand or deletes one. **Catálogo remoto** is what
+images.linuxcontainers.org offers (`GET /api/v1/cluster/images/remote`).
+
+- **corral's host reads the catalog**, its simplestreams index and product list, over HTTPS
+  (`infrastructure/simplestreams.py`). Incus has no endpoint that lists a remote. The backend
+  keeps it an hour; "Volver a leer" reads it again, at most once a minute.
+- **One row per product at its latest build**: distribution, release, variant, architecture, the
+  size of its container and VM images (`no` when the server has none), and when it was built. A
+  product whose cached copy is in a project carries `en caché`.
+- **Only what a plan accepts.** An alias is offered when it matches the manifest's `image.incus`
+  pattern, read from the schema. Searching is client side: every word of the search must be in the
+  product's names, and a distribution rail counts each one under the other filters.
+- **The member's architecture.** Incus pulls an alias for its own architecture, so a product for an
+  architecture no member has is shown but not pulled. A cluster of one architecture opens filtered
+  to it. When Incus cannot be read, the architectures and the `en caché` marks are unknown, and the
+  rows can still be pulled.
+- A row opens the pull dialog with its reference and the types it offers, or the new-instance form
+  with the reference filled in.
+
 ## Mapa
 
 `/map` draws the cluster from what the panel already reads every 15 s (the inventory, the stacks,

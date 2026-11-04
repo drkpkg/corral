@@ -393,6 +393,34 @@ export interface ImagesView {
   images: CachedImage[];
 }
 
+/** A product of the remote catalog (images.linuxcontainers.org), at its latest build. */
+export interface RemoteImage {
+  alias: string;
+  aliases: string[];
+  os: string;
+  release: string | null;
+  release_title: string | null;
+  variant: string;
+  architecture: string | null;
+  serial: string;
+  built_at: string | null;
+  container_size: number | null;
+  vm_size: number | null;
+  requirements: Record<string, string>;
+  /** The cached images that came from it; null when Incus could not be read. */
+  local: { project: string; fingerprint: string; type: 'container' | 'virtual-machine' }[] | null;
+}
+
+export interface RemoteImagesView {
+  status: 'ok' | 'unknown';
+  reason?: string;
+  server: string;
+  fetched_at?: string;
+  /** The members' architectures, as the catalog names them; null when unread. */
+  architectures?: string[] | null;
+  images: RemoteImage[];
+}
+
 /** One entry of the cluster's trust store. */
 export interface TrustedCertificate {
   name: string;

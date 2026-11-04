@@ -170,6 +170,12 @@ def cluster_images():
     return jsonify(images.listed())
 
 
+@api_v1.get("/cluster/images/remote")
+@require_role("viewer")
+def remote_images():
+    return jsonify(images.remote(refresh=request.args.get("refresh") == "1"))
+
+
 @api_v1.post("/cluster/images")
 @require_role("admin")
 def pull_image():
