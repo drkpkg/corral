@@ -32,7 +32,7 @@ import { BackupListComponent } from './backup-list.component';
       }
     </corral-backup-list>
 
-    <corral-dialog [heading]="t().backups.history.heading(stack())" [open]="isOpen()" (closed)="isOpen.set(false)">
+    <corral-dialog [heading]="t().backups.history.heading(stack())" [open]="isOpen()" [busy]="starting()" (closed)="isOpen.set(false)">
       @if (isOpen()) {
         <form class="flex flex-col gap-4" (ngSubmit)="start()">
           <p class="text-small text-muted">{{ t().backups.history.volumes(volumeNames()) }}</p>
@@ -47,7 +47,7 @@ import { BackupListComponent } from './backup-list.component';
             <corral-alert tone="danger">{{ dialogError() }}</corral-alert>
           }
           <div class="flex justify-end gap-2">
-            <button corralButton type="button" (click)="isOpen.set(false)">{{ t().common.cancel }}</button>
+            <button corralButton type="button" [disabled]="starting()" (click)="isOpen.set(false)">{{ t().common.cancel }}</button>
             <button corralButton="primary" type="submit" [busy]="starting()" [disabled]="starting()">
               {{ starting() ? t().backups.history.starting : t().backups.history.now }}
             </button>

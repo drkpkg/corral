@@ -230,7 +230,7 @@ function spoolLine(plan: RestorePlan): string {
       </div>
     }
 
-    <corral-dialog [heading]="confirmHeading()" [open]="confirming()" (closed)="confirming.set(false)">
+    <corral-dialog [heading]="confirmHeading()" [open]="confirming()" [busy]="busy()" (closed)="confirming.set(false)">
       @if (confirming()) {
         <ul class="flex flex-col gap-2 text-small">
           @for (line of lost(); track $index) {
@@ -250,7 +250,7 @@ function spoolLine(plan: RestorePlan): string {
             </corral-alert>
           }
           <div class="flex justify-end gap-2">
-            <button corralButton type="button" (click)="confirming.set(false)">{{ t().common.cancel }}</button>
+            <button corralButton type="button" [disabled]="busy()" (click)="confirming.set(false)">{{ t().common.cancel }}</button>
             <button corralButton="danger" type="submit" [busy]="busy()"
                     [disabled]="busy() || !canApply() || confirmation !== plan().stack">
               {{ confirmLabel() }}

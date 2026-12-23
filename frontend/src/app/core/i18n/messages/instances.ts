@@ -4,6 +4,7 @@ export const es = {
     title: 'Instancias',
     new: 'Nueva instancia',
     inventoryUnknown: 'Sin datos del inventario.',
+    readFailed: 'No se pudo leer el inventario.',
     subtitle: (total: number, unmanaged: number, when: string) =>
       `${total} instancias · ${unmanaged} no gestionadas · actualizado ${when}`,
     selected: (n: number) => `${n} ${n === 1 ? 'seleccionada' : 'seleccionadas'}`,
@@ -107,6 +108,7 @@ export const en: typeof es = {
     title: 'Instances',
     new: 'New instance',
     inventoryUnknown: 'No inventory data.',
+    readFailed: 'Could not read the inventory.',
     subtitle: (total, unmanaged, when) => `${total} instances · ${unmanaged} unmanaged · updated ${when}`,
     selected: (n) => `${n} selected`,
     clearSelection: 'Clear selection',

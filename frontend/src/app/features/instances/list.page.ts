@@ -20,7 +20,8 @@ interface Removal {
 /**
  * Every instance in every project, of a stack or not (ADR 0012, ADR 0015). An admin deletes
  * unmanaged ones from here, one or several; a stack's instance is deleted with its stack, through
- * the stack's delete plan, since its existence is the manifest's (ADR 0009).
+ * the stack's delete plan, since its existence is the manifest's (ADR 0009). The delete dialog is
+ * busy while it works: it stays open and shows each instance's outcome.
  */
 @Component({
   selector: 'corral-instance-list',
@@ -36,10 +37,10 @@ interface Removal {
     @if (store.inventory()?.status === 'unknown') {
       <corral-alert tone="danger" [heading]="t().instances.list.inventoryUnknown">{{ store.inventory()!.reason }}</corral-alert>
     }
-    @if (error()) {
-      <corral-alert tone="danger">
-        <span>{{ error() }}</span>
-        <button corralButton size="sm" type="button" class="ml-auto" (click)="error.set('')">{{ t().common.close }}</button>
+    @if (store.error()) {
+      <corral-alert tone="danger" [heading]="t().instances.list.readFailed">
+        <span>{{ store.error() }}</span>
+        <button corralButton size="sm" type="button" class="ml-auto" (click)="store.refresh()">{{ t().common.retry }}</button>
       </corral-alert>
     }
     @if (checked().length) {
@@ -53,7 +54,7 @@ interface Removal {
       <corral-instance-table [rows]="store.instanceRows()" [removable]="removable()" [(checked)]="checked" (remove)="removeRow($event)" />
     </section>
 
-    <corral-dialog [heading]="removalHeading()" [open]="removals().length > 0" (closed)="closeRemoval()">
+    <corral-dialog [heading]="removalHeading()" [open]="removals().length > 0" [busy]="removing()" (closed)="closeRemoval()">
       <div class="flex flex-col gap-1 text-small">
         <span>{{ t().instances.remove.intro }}</span>
         @for (r of removals(); track r.row.key) {
@@ -83,7 +84,7 @@ interface Removal {
       </form>
     </corral-dialog>
 
-    <corral-dialog [heading]="t().instances.stackDelete.heading(stackRow()?.inventory?.name ?? '')" [open]="!!stackRow()" (closed)="stackRow.set(null)">
+    <corral-dialog [heading]="t().instances.stackDelete.heading(stackRow()?.inventory?.name ?? '')" [open]="!!stackRow()" [busy]="planning()" (closed)="stackRow.set(null)">
       @if (stackRow(); as row) {
         <div class="flex flex-col gap-2 text-small">
           <span>
@@ -91,8 +92,11 @@ interface Removal {
           </span>
           <span class="text-muted">{{ t().instances.stackDelete.stackInstances }} <span class="font-mono">{{ stackInstances(row).join(', ') }}</span></span>
         </div>
+        @if (planError()) {
+          <corral-alert tone="danger">{{ planError() }}</corral-alert>
+        }
         <div class="flex justify-end gap-2">
-          <button corralButton type="button" (click)="stackRow.set(null)">{{ t().common.cancel }}</button>
+          <button corralButton type="button" [disabled]="planning()" (click)="stackRow.set(null)">{{ t().common.cancel }}</button>
           <button corralButton="danger" type="button" [busy]="planning()" [disabled]="planning() || !stackName(row)" (click)="planStackDelete(row)">
             {{ t().instances.stackDelete.plan }}
           </button>
@@ -113,7 +117,7 @@ export class InstanceListPage {
   protected readonly removing = signal(false);
   protected readonly stackRow = signal<InstanceRow | null>(null);
   protected readonly planning = signal(false);
-  protected readonly error = signal('');
+  protected readonly planError = signal('');
   protected typed = '';
   protected readonly t = t;
 
@@ -144,6 +148,7 @@ export class InstanceListPage {
 
   protected removeRow(row: InstanceRow): void {
     if (row.inventory.managed) {
+      this.planError.set('');
       this.stackRow.set(row);
     } else {
       this.confirmRemoval([row]);
@@ -176,10 +181,11 @@ export class InstanceListPage {
         this.update(row.key, 'failed', apiErrorMessage(error, t().instances.remove.deleteFailed));
       }
     }
-    this.removing.set(false);
     const done = this.removals().filter((r) => r.outcome === 'succeeded').map((r) => r.row.key);
     this.checked.update((keys) => keys.filter((k) => !done.includes(k)));
+    // Busy through the read, so the dialog cannot send a retry before the list is current.
     await this.store.refresh();
+    this.removing.set(false);
     if (done.length) {
       this.toasts.show(done.length === 1 ? t().instances.remove.deletedOne(done[0].split('/')[1]) : t().instances.remove.deletedMany(done.length), 'success');
     }
@@ -205,13 +211,13 @@ export class InstanceListPage {
       return;
     }
     this.planning.set(true);
+    this.planError.set('');
     try {
       const plan = await this.api.plan(stack, 'delete');
       this.stackRow.set(null);
       await this.router.navigate(['/plans', plan.id]);
     } catch (error) {
-      this.stackRow.set(null);
-      this.error.set(apiErrorMessage(error, t().instances.stackDelete.planFailed));
+      this.planError.set(apiErrorMessage(error, t().instances.stackDelete.planFailed));
     } finally {
       this.planning.set(false);
     }

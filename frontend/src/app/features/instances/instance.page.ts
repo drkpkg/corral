@@ -12,14 +12,15 @@ import {
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 
-import { apiErrorMessage } from '../../core/api-error';
-import { ConfigKey, DisplayProtocol, InstanceDetail, InstanceHistoryEntry } from '../../core/api-types';
-import { DeviceRow, deviceRows, devicesOf } from './advanced';
-import { describeKeys } from './config-keys';
-import { DeviceRowsComponent } from './device-rows.component';
+import { apiErrorMessage, isUnreachable } from '../../core/api-error';
+import { DisplayProtocol, InstanceDetail, InstanceHistoryEntry } from '../../core/api-types';
+import { InstanceBackupsComponent } from './backups.component';
 import { InstanceFilesComponent } from './files.component';
+import { InstanceActions } from './instance-actions';
 import { InstanceLogsComponent } from './logs.component';
 import { imageOf } from './new-instance';
+import { InstanceResourcesComponent } from './resources.component';
+import { InstanceSnapshotsComponent } from './snapshots.component';
 import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { EventsService } from '../../core/events.service';
@@ -41,29 +42,27 @@ import { WarningsComponent } from '../../shared/warnings.component';
 // State, config and snapshots; the metrics come live from the monitor, and an Incus event about
 // this instance reads it again at once.
 const POLL_MS = 10000;
-const LOCKED = /^(image\.|volatile\.|user\.corral\.)/;
-// The root disk and the NIC are the cluster's stack pool and network (ADR 0014, ADR 0017).
-const FIXED_DEVICES = ['root', 'eth0'];
 const DISPLAY_PROTOCOLS: Record<DisplayProtocol, string> = {
   kasmvnc: 'KasmVNC', selkies: 'Selkies', 'moonlight-web': 'Moonlight Web', novnc: 'noVNC', guacamole: 'Guacamole',
 };
 type StateAction = 'start' | 'stop' | 'restart' | 'freeze' | 'unfreeze';
 
-interface ConfigRow {
-  key: string;
-  value: string;
-  original: string | null;
-}
-
 /**
  * One instance (docs/design.md, "05 · Detalle de instancia"), managed or not (ADR 0015): its
  * header with the actions its state allows, and eight tabs in a fixed order (nine for an admin,
- * with Archivos). A stack's
- * instance keeps its config and its existence in the manifest.
+ * with Archivos). A stack's instance keeps its config and its existence in the manifest.
+ *
+ * The page reads the instance and holds the header's actions and dialogs. The tabs with forms
+ * (Recursos, Snapshots, Backups) are components with their own state, so a read or another
+ * action never touches what was typed in them; they share `InstanceActions`.
  */
 @Component({
   selector: 'corral-instance',
-  imports: [FormsModule, RouterLink, SparklineComponent, WarningsComponent, InstanceFilesComponent, InstanceLogsComponent, DeviceRowsComponent, ...CORRAL_UI],
+  imports: [
+    FormsModule, RouterLink, SparklineComponent, WarningsComponent, InstanceFilesComponent, InstanceLogsComponent,
+    InstanceResourcesComponent, InstanceSnapshotsComponent, InstanceBackupsComponent, ...CORRAL_UI,
+  ],
+  providers: [InstanceActions],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <nav [attr.aria-label]="t().instance.breadcrumb" class="flex items-center gap-2 text-small text-muted">
@@ -151,7 +150,7 @@ interface ConfigRow {
                             (click)="openDialog(item)">{{ t().instance.menu[item] }}</button>
                   }
                   <button type="button" role="menuitem" class="flex h-9 w-full items-center rounded-control px-3 text-left text-small text-danger hover:bg-danger-bg"
-                          (click)="menu.set(false); typedDelete = ''; deleting.set(true)">{{ t().instance.menu.delete }}</button>
+                          (click)="openDelete()">{{ t().instance.menu.delete }}</button>
                 </div>
               }
             </div>
@@ -160,7 +159,7 @@ interface ConfigRow {
       </header>
 
       @if (error()) {
-        <corral-alert tone="danger" [heading]="t().common.incusRefused">
+        <corral-alert tone="danger">
           <span>{{ error() }}</span>
           <button corralButton size="sm" type="button" class="ml-auto" (click)="error.set('')">{{ t().common.close }}</button>
         </corral-alert>
@@ -172,18 +171,18 @@ interface ConfigRow {
         @case ('summary') {
           <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <corral-metric-card label="CPU" [state]="liveState()" [value]="cpuValue()" [of]="cpuOf()"
-                                [share]="cpuShare()" [note]="d.status !== 'Running' ? t().instance.summary.onlyRunning : ''">
+                                [share]="cpuShare()" [note]="staleNote() || (d.status !== 'Running' ? t().instance.summary.onlyRunning : '')">
               <corral-sparkline series="cpu" [values]="series('cpu')" [max]="live()?.cpus ?? null" [label]="t().common.last10Minutes('CPU')" />
             </corral-metric-card>
             <corral-metric-card [label]="t().instance.summary.memory" [state]="liveState()" [value]="memory().value" [of]="memory().of"
-                                [share]="memoryShare()" [note]="memoryNote()">
+                                [share]="memoryShare()" [note]="staleNote() || memoryNote()">
               <corral-sparkline series="memory" [values]="series('memory_used')" [max]="limitBytes()" [label]="t().common.last10Minutes(t().instance.summary.memory)" />
             </corral-metric-card>
             <corral-metric-card [label]="t().instance.summary.rootDisk" [value]="bytes(live()?.disk_root ?? d.state.disk['root'] ?? null)"
-                                [of]="rootSize() ? t().format.of(rootSize()) : ''" [state]="d.state.disk['root'] == null && !live() ? 'nodata' : 'ok'"
-                                [note]="t().instance.summary.io(rate(live()?.read), rate(live()?.written))" />
+                                [of]="rootSize() ? t().format.of(rootSize()) : ''" [state]="diskState()"
+                                [note]="diskNote()" />
             <corral-metric-card [label]="t().instance.summary.network" [state]="liveState()" [value]="'↓ ' + bitrate(live()?.rx)" [of]="'↑ ' + bitrate(live()?.tx)"
-                                [note]="addresses() || t().instance.summary.noAddress">
+                                [note]="staleNote() || addresses() || t().instance.summary.noAddress">
               <corral-net-chart [rx]="series('rx')" [tx]="series('tx')" [label]="t().instance.summary.instanceNetwork" />
             </corral-metric-card>
           </div>
@@ -206,114 +205,6 @@ interface ConfigRow {
 
         @case ('logs') {
           <corral-instance-logs [project]="d.project" [name]="d.name" [vm]="d.type === 'virtual-machine'" [running]="d.status === 'Running'" />
-        }
-
-        @case ('resources') {
-          <section class="flex flex-col gap-3 rounded-panel border border-line bg-surface p-5">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <h2 class="text-section">{{ t().instance.resources.config }}</h2>
-              @if (editable() && !editing()) {
-                <button corralButton size="sm" type="button" (click)="startEditing()">{{ t().common.edit }}</button>
-              }
-            </div>
-            @if (d.managed) {
-              <corral-alert tone="info">{{ t().instance.resources.managedBy(d.stack?.name ?? '') }}</corral-alert>
-            }
-            <div>
-              @for (row of editing() ? rows() : configPages.items(); track $index) {
-                <div class="grid grid-cols-1 gap-1 border-t border-line-soft py-2 text-small first:border-t-0 sm:grid-cols-[14rem_1fr_auto] sm:items-center sm:gap-3">
-                  <div class="flex min-w-0 flex-col">
-                    @if (editing() && row.original === null) {
-                      <input corralControl class="font-mono" list="config-keys" [attr.aria-label]="t().instance.resources.newKey($index + 1)" [(ngModel)]="row.key" placeholder="limits.cpu" />
-                    } @else {
-                      <span class="font-mono text-ink-soft">{{ row.key }}</span>
-                    }
-                    @if (editing() && row.key.trim()) {
-                      @let about = describeKey(row.key.trim());
-                      @if (about) {
-                        <span class="text-meta text-muted">{{ about.description }}{{ about.live ? '' : ' · ' + t().instance.resources.onRestart }}</span>
-                      } @else if (configKeys().length && !locked(row.key)) {
-                        <span class="text-meta text-warning">{{ t().common.keyNotDocumented }}</span>
-                      }
-                    }
-                  </div>
-                  @if (editing() && !locked(row.key)) {
-                    <div class="flex flex-wrap items-center gap-2">
-                      <input corralControl class="max-w-md font-mono" [attr.aria-label]="t().instance.resources.valueOf(row.key)" [(ngModel)]="row.value" />
-                      @if (row.original !== null && row.value !== row.original) {
-                        <span class="text-meta text-warning">{{ t().instance.resources.pendingBefore(row.original) }}</span>
-                      }
-                      @if (describeKey(row.key.trim())?.type === 'bool' && row.value !== 'true' && row.value !== 'false') {
-                        <span class="text-meta text-danger">{{ t().instance.resources.trueOrFalse }}</span>
-                      }
-                    </div>
-                  } @else {
-                    <span class="flex items-center gap-2">
-                      <span class="font-mono break-all">{{ row.value }}</span>
-                      @if (locked(row.key)) { <span class="font-mono text-meta text-muted">{{ t().instance.resources.readOnly }}</span> }
-                    </span>
-                  }
-                  @if (editing() && !locked(row.key)) {
-                    <button corralButton="ghost" size="sm" type="button" (click)="removeRow($index)">{{ t().common.remove }}</button>
-                  }
-                </div>
-              }
-              @for (key of d.environment_keys; track key) {
-                <div class="grid grid-cols-1 gap-1 border-t border-line-soft py-2 text-small sm:grid-cols-[14rem_1fr]">
-                  <span class="font-mono text-ink-soft">environment.{{ key }}</span>
-                  <span class="text-muted">{{ t().instance.resources.hidden }}</span>
-                </div>
-              }
-            </div>
-            @if (!editing()) {
-              <corral-pager [pages]="configPages" [label]="t().instance.resources.configPages" />
-            }
-            @if (editing()) {
-              <datalist id="config-keys">
-                @for (k of configKeys(); track k.key) {
-                  <option [value]="k.key">{{ k.description }}</option>
-                }
-              </datalist>
-              <div class="flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-3">
-                <button corralButton size="sm" type="button" (click)="addRow()">{{ t().common.addKey }}</button>
-                <div class="flex gap-2">
-                  <button corralButton type="button" (click)="discard()">{{ t().common.discard }}</button>
-                  <button corralButton="primary" type="button" [busy]="saving()" [disabled]="saving() || !changes()" (click)="saveConfig()">
-                    {{ saving() ? t().common.saving : t().instance.resources.saveChanges(changes()) }}
-                  </button>
-                </div>
-              </div>
-            }
-          </section>
-          <section class="flex flex-col gap-3 rounded-panel border border-line bg-surface p-5">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <h2 class="text-section">{{ t().instance.resources.devices }}</h2>
-              @if (editable() && !editingDevices()) {
-                <button corralButton size="sm" type="button" (click)="startEditingDevices()">{{ t().common.edit }}</button>
-              }
-            </div>
-            @if (editingDevices()) {
-              <corral-device-rows [(rows)]="deviceRows" [refused]="fixedDevice" />
-              <div class="flex flex-wrap justify-end gap-2 border-t border-line-soft pt-3">
-                <button corralButton type="button" (click)="editingDevices.set(false)">{{ t().common.discard }}</button>
-                <button corralButton="primary" type="button" [busy]="running() === 'devices'" [disabled]="!!running() || !deviceChanges()" (click)="saveDevices()">
-                  {{ running() === 'devices' ? t().common.saving : t().instance.resources.saveDevices }}
-                </button>
-              </div>
-            }
-            <ul class="flex flex-col text-small">
-              @for (device of deviceOrigins(); track device.name) {
-                @if (!editingDevices() || device.origin) {
-                  <li class="flex flex-wrap items-baseline gap-2 border-t border-line-soft py-2 first:border-t-0">
-                    <span class="font-mono">{{ device.name }}</span>
-                    <span class="text-meta text-muted">{{ device.type }}{{ device.origin ? ' · ' + device.origin : '' }}</span>
-                  </li>
-                }
-              } @empty {
-                <li class="text-muted">{{ t().instance.resources.noDevices }}</li>
-              }
-            </ul>
-          </section>
         }
 
         @case ('storage') {
@@ -404,129 +295,6 @@ interface ConfigRow {
           </section>
         }
 
-        @case ('snapshots') {
-          <section class="flex flex-col gap-3 rounded-panel border border-line bg-surface p-5">
-            <h2 class="text-section">{{ t().instance.snapshots.title }}</h2>
-            @if (auth.can('operator')) {
-              <!-- Buttons drop by the label's height (20 px and the field's 6 px gap), so they
-                   line up with the input and not with the hint under it. -->
-              <form ngNativeValidate class="flex flex-wrap items-start gap-2" (ngSubmit)="snapshot()">
-                <corral-field [label]="t().instance.snapshots.name" controlId="snapshot-name" [hint]="t().common.nameChars">
-                  <input corralControl id="snapshot-name" name="snapshot" class="w-64 font-mono" [placeholder]="t().instance.snapshots.namePlaceholder" [(ngModel)]="snapshotName" />
-                </corral-field>
-                <div class="pt-6.5">
-                  <button corralButton="primary" type="submit" [busy]="running() === 'snapshot'" [disabled]="!!running() || !snapshotName">
-                    {{ running() === 'snapshot' ? t().common.creating : t().instance.snapshots.create }}
-                  </button>
-                </div>
-              </form>
-            }
-            <div class="flex flex-col gap-3 rounded-card border border-line-soft p-4">
-              <h3 class="text-small font-semibold">{{ t().instance.snapshots.schedule }}</h3>
-              @if (editable()) {
-                <form ngNativeValidate class="flex flex-wrap items-start gap-3" (ngSubmit)="saveSchedule()">
-                  <corral-field [label]="t().instance.snapshots.every" controlId="schedule-every">
-                    <select corralControl id="schedule-every" name="every" class="w-44" [(ngModel)]="schedule.every">
-                      @for (option of scheduleOptions(); track option.value) { <option [value]="option.value">{{ option.label }}</option> }
-                    </select>
-                  </corral-field>
-                  @if (schedule.every === 'cron') {
-                    <corral-field [label]="t().instance.snapshots.cron" controlId="schedule-cron" [hint]="t().instance.snapshots.cronHint">
-                      <input corralControl id="schedule-cron" name="cron" class="w-40 font-mono" [(ngModel)]="schedule.cron" />
-                    </corral-field>
-                  }
-                  <corral-field [label]="t().instance.snapshots.expiry" controlId="schedule-expiry" [hint]="t().instance.snapshots.expiryHint">
-                    <input corralControl id="schedule-expiry" name="expiry" class="w-28 font-mono" [(ngModel)]="schedule.expiry" />
-                  </corral-field>
-                  <label class="flex items-center gap-2 pt-7 text-small">
-                    <input type="checkbox" name="stopped" [(ngModel)]="schedule.stopped" /> {{ t().instance.snapshots.alsoStopped }}
-                  </label>
-                  <div class="pt-6.5">
-                    <button corralButton="primary" type="submit" [busy]="running() === 'config'" [disabled]="!!running() || !scheduleChanges()">{{ t().common.save }}</button>
-                  </div>
-                </form>
-              } @else {
-                <p class="text-small text-muted">
-                  {{ d.config['snapshots.schedule'] ? t().instance.snapshots.everyValue(d.config['snapshots.schedule']) : t().instance.snapshots.unscheduled }}{{ d.config['snapshots.expiry'] ? ' · ' + t().instance.snapshots.expireAfter(d.config['snapshots.expiry']) : '' }}{{ d.managed ? ' · ' + t().instance.snapshots.inManifest : '' }}
-                </p>
-              }
-            </div>
-            <ul class="divide-y divide-line-soft">
-              @for (snap of snapshotPages.items(); track snap.name) {
-                <li class="flex flex-wrap items-center justify-between gap-2 py-2.5">
-                  <div>
-                    <span class="font-mono text-small font-medium">{{ snap.name }}</span>
-                    <p class="text-meta text-muted"><span [title]="absolute(snap.created_at)">{{ when(snap.created_at) }}</span>{{ snap.expires_at ? ' · ' + t().instance.expires(absolute(snap.expires_at)) : '' }}</p>
-                  </div>
-                  <div class="flex gap-2">
-                    @if (auth.can('admin')) {
-                      <button corralButton size="sm" type="button" (click)="restoring.set(snap.name); typedRestore = ''">{{ t().instance.snapshots.restoreEllipsis }}</button>
-                    }
-                    @if (auth.can('operator')) {
-                      <button corralButton="ghost" size="sm" type="button" [disabled]="!!running()" (click)="deleteSnapshot(snap.name)">{{ t().common.delete }}</button>
-                    }
-                  </div>
-                </li>
-              } @empty {
-                <li class="py-6 text-center text-small text-muted">{{ t().instance.snapshots.empty }}</li>
-              }
-            </ul>
-            <corral-pager [pages]="snapshotPages" [label]="t().instance.snapshots.pages" />
-          </section>
-        }
-
-        @case ('backups') {
-          <section class="flex flex-col gap-3 rounded-panel border border-line bg-surface p-5">
-            <h2 class="text-section">{{ t().instance.backups.title }}</h2>
-            <p class="text-small text-muted">{{ t().instance.backups.note }}</p>
-            @if (auth.can('operator')) {
-              <form ngNativeValidate class="flex flex-wrap items-start gap-2" (ngSubmit)="backup()">
-                <corral-field [label]="t().common.name" controlId="backup-name" [hint]="t().common.nameChars">
-                  <input corralControl id="backup-name" name="backup" class="w-56 font-mono" [(ngModel)]="backupName" />
-                </corral-field>
-                <corral-field [label]="t().instance.backups.expiresIn" controlId="backup-hours">
-                  <select corralControl id="backup-hours" name="hours" class="w-36" [(ngModel)]="backupHours">
-                    <option [ngValue]="1">{{ t().instance.backups.hour }}</option>
-                    <option [ngValue]="24">{{ t().instance.backups.day }}</option>
-                    <option [ngValue]="168">{{ t().instance.backups.week }}</option>
-                    <option [ngValue]="720">{{ t().instance.backups.days30 }}</option>
-                  </select>
-                </corral-field>
-                <div class="pt-6.5">
-                  <button corralButton="primary" type="submit" [busy]="running() === 'backup'" [disabled]="!!running() || !backupName">
-                    {{ running() === 'backup' ? t().common.creating : t().instance.backups.create }}
-                  </button>
-                </div>
-              </form>
-            }
-            <ul class="divide-y divide-line-soft">
-              @for (b of backupPages.items(); track b.name) {
-                <li class="flex flex-wrap items-center justify-between gap-2 py-2.5">
-                  <div>
-                    <span class="font-mono text-small font-medium">{{ b.name }}</span>
-                    <p class="text-meta text-muted"><span [title]="absolute(b.created_at)">{{ when(b.created_at) }}</span>{{ b.expires_at ? ' · ' + t().instance.expires(absolute(b.expires_at)) : '' }}</p>
-                  </div>
-                  <div class="flex gap-2">
-                    @if (auth.can('admin')) {
-                      <a corralButton size="sm" [href]="backupUrl(b.name)" download>{{ t().common.download }}</a>
-                    }
-                    @if (auth.can('operator')) {
-                      <button corralButton="ghost" size="sm" type="button" [disabled]="!!running()" (click)="deleteBackup(b.name)">{{ t().common.delete }}</button>
-                    }
-                  </div>
-                </li>
-              } @empty {
-                <li class="py-6 text-center text-small text-muted">{{ t().instance.backups.empty }}</li>
-              }
-            </ul>
-            <corral-pager [pages]="backupPages" [label]="t().instance.backups.pages" />
-          </section>
-        }
-
-        @case ('files') {
-          <corral-instance-files [project]="d.project" [name]="d.name" [managed]="d.managed" />
-        }
-
         @case ('activity') {
           <section class="rounded-panel border border-line bg-surface">
             <ol class="divide-y divide-line-soft">
@@ -552,7 +320,16 @@ interface ConfigRow {
         }
       }
 
-      <corral-dialog [heading]="t().instance.dialogs.deleteHeading(d.name)" [open]="deleting()" (closed)="deleting.set(false)">
+      <!-- These hold forms. They stay mounted, so a look at another tab loses nothing typed. -->
+      <corral-instance-resources [hidden]="tab() !== 'resources'" [detail]="d" [editable]="editable()" />
+      <corral-instance-snapshots [hidden]="tab() !== 'snapshots'" [detail]="d" [editable]="editable()" />
+      <corral-instance-backups [hidden]="tab() !== 'backups'" [detail]="d" />
+      <!-- Mounted at its first visit, since it reads the instance's root when it starts. -->
+      @if (filesOpened()) {
+        <corral-instance-files [hidden]="tab() !== 'files'" [project]="d.project" [name]="d.name" [managed]="d.managed" />
+      }
+
+      <corral-dialog [heading]="t().instance.dialogs.deleteHeading(d.name)" [open]="deleting()" [busy]="running() === 'delete'" (closed)="deleting.set(false)">
         <div class="flex flex-col gap-1 text-small">
           <span>{{ t().instance.dialogs.deletePermanent }}</span>
           <span>· {{ t().instance.dialogs.rootDisk(rootSize()) }}</span>
@@ -565,8 +342,11 @@ interface ConfigRow {
           <corral-field [label]="t().common.typeToConfirm(d.name)" controlId="confirm-delete">
             <input corralControl id="confirm-delete" name="confirm" class="font-mono" autocomplete="off" [(ngModel)]="typedDelete" />
           </corral-field>
+          @if (deleteError()) {
+            <corral-alert tone="danger">{{ deleteError() }}</corral-alert>
+          }
           <div class="flex justify-end gap-2">
-            <button corralButton type="button" (click)="deleting.set(false)">{{ t().common.cancel }}</button>
+            <button corralButton type="button" [disabled]="running() === 'delete'" (click)="deleting.set(false)">{{ t().common.cancel }}</button>
             <button corralButton="danger" type="submit" [busy]="running() === 'delete'" [disabled]="typedDelete !== d.name || !!running()">
               {{ running() === 'delete' ? t().common.deleting : t().instance.dialogs.deleteInstance }}
             </button>
@@ -574,7 +354,7 @@ interface ConfigRow {
         </form>
       </corral-dialog>
 
-      <corral-dialog [heading]="dialogHeading()" [open]="!!dialog()" (closed)="dialog.set('')">
+      <corral-dialog [heading]="dialogHeading()" [open]="!!dialog()" [busy]="dialogBusy()" (closed)="dialog.set('')">
         @if (dialog() !== 'copy' && d.status !== 'Stopped') {
           <corral-alert tone="warning">{{ t().instance.dialogs.onlyStopped }}</corral-alert>
         }
@@ -612,25 +392,13 @@ interface ConfigRow {
               </corral-field>
             }
           }
+          @if (dialogError()) {
+            <corral-alert tone="danger">{{ dialogError() }}</corral-alert>
+          }
           <div class="flex justify-end gap-2">
-            <button corralButton type="button" (click)="dialog.set('')">{{ t().common.cancel }}</button>
-            <button [corralButton]="dialog() === 'rebuild' ? 'danger' : 'primary'" type="submit" [busy]="running() === dialog()"
+            <button corralButton type="button" [disabled]="dialogBusy()" (click)="dialog.set('')">{{ t().common.cancel }}</button>
+            <button [corralButton]="dialog() === 'rebuild' ? 'danger' : 'primary'" type="submit" [busy]="dialogBusy()"
                     [disabled]="!!running() || !dialogReady()">{{ dialogAction() }}</button>
-          </div>
-        </form>
-      </corral-dialog>
-
-      <corral-dialog [heading]="t().instance.dialogs.restore.heading(restoring())" [open]="!!restoring()" (closed)="restoring.set('')">
-        <p class="text-small">{{ t().instance.dialogs.restore.before }} <span class="font-mono">{{ d.name }}</span> {{ t().instance.dialogs.restore.after }}</p>
-        <form ngNativeValidate class="flex flex-col gap-4" (ngSubmit)="restore()">
-          <corral-field [label]="t().common.typeToConfirm(d.name)" controlId="confirm-restore">
-            <input corralControl id="confirm-restore" name="confirm" class="font-mono" autocomplete="off" [(ngModel)]="typedRestore" />
-          </corral-field>
-          <div class="flex justify-end gap-2">
-            <button corralButton type="button" (click)="restoring.set('')">{{ t().common.cancel }}</button>
-            <button corralButton="danger" type="submit" [busy]="running() === 'restore'" [disabled]="typedRestore !== d.name || !!running()">
-              {{ running() === 'restore' ? t().instance.dialogs.restore.busy : t().instance.dialogs.restore.action }}
-            </button>
           </div>
         </form>
       </corral-dialog>
@@ -650,6 +418,7 @@ export class InstancePage {
   private readonly toasts = inject(ToastService);
   protected readonly auth = inject(AuthService);
   private readonly monitor = inject(MonitorService);
+  private readonly actions = inject(InstanceActions);
   protected readonly t = t;
 
   readonly project = input.required<string>();
@@ -657,36 +426,22 @@ export class InstancePage {
 
   protected readonly detail = signal<InstanceDetail | null>(null);
   protected readonly history = signal<InstanceHistoryEntry[]>([]);
+  /** A failed read, or a refused state change from the header. Forms and dialogs keep their own. */
   protected readonly error = signal('');
-  protected readonly running = signal('');
+  protected readonly running = this.actions.running;
   protected readonly tab = signal('summary');
+  protected readonly filesOpened = signal(false);
   protected readonly menu = signal(false);
   protected readonly screenMenu = signal(false);
-  protected readonly deleting = signal(false);
-  protected readonly restoring = signal('');
-  protected readonly editing = signal(false);
-  protected readonly saving = signal(false);
   protected readonly open = signal('');
-  protected readonly rows = signal<ConfigRow[]>([]);
-  protected readonly editingDevices = signal(false);
-  protected deviceRows: DeviceRow[] = [];
-  private originalDevices: DeviceRow[] = [];
-  protected readonly fixedDevice = (name: string) => FIXED_DEVICES.includes(name);
-  protected readonly configKeys = signal<ConfigKey[]>([]);
-  private about: (key: string) => ConfigKey | null = () => null;
-  protected snapshotName = '';
-  protected backupName = '';
-  protected schedule = { every: '', cron: '', expiry: '', stopped: false };
-  protected readonly scheduleOptions = computed(() => {
-    const o = t().instance.snapshots.options;
-    return [
-      { value: '', label: o.never }, { value: '@hourly', label: o.hourly },
-      { value: '@daily', label: o.daily }, { value: '@weekly', label: o.weekly },
-      { value: '@monthly', label: o.monthly }, { value: 'cron', label: o.cron },
-    ];
-  });
-  protected backupHours = 24;
+
+  protected readonly deleting = signal(false);
+  protected readonly deleteError = signal('');
+  protected typedDelete = '';
+
   protected readonly dialog = signal<'' | 'rename' | 'move' | 'copy' | 'rebuild'>('');
+  protected readonly dialogError = signal('');
+  protected readonly dialogBusy = computed(() => !!this.dialog() && this.running() === this.dialog());
   protected readonly memberNames = signal<string[]>([]);
   protected readonly otherMembers = computed(() => this.memberNames().filter((m) => m !== this.detail()?.member));
   protected readonly menuItems = ['rename', 'move', 'copy', 'rebuild'] as const;
@@ -694,10 +449,9 @@ export class InstancePage {
   protected targetMember = '';
   protected rebuildImage = '';
   protected typedRebuild = '';
-  protected typedDelete = '';
-  protected typedRestore = '';
-  private removedKeys: string[] = [];
+
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private destroyed = false;
 
   private readonly key = computed(() => `${this.project()}/${this.name()}`);
   protected readonly live = computed(() => this.monitor.latest()?.instances[this.key()] ?? null);
@@ -720,9 +474,6 @@ export class InstancePage {
     ];
   });
 
-  protected readonly configPages = new Pages(this.rows);
-  protected readonly snapshotPages = new Pages(computed(() => this.detail()?.snapshots ?? []));
-  protected readonly backupPages = new Pages(computed(() => this.detail()?.backups ?? []));
   protected readonly historyPages = new Pages(this.history);
 
   /** The state changes the instance's status allows, as icon buttons in the header. */
@@ -742,12 +493,35 @@ export class InstancePage {
     }
   });
 
+  /** `stale`: the last sample is too old to stand for now, so the card greys and says its age. */
   protected readonly liveState = computed(() => {
     if (this.detail()?.status !== 'Running') {
       return 'nodata' as const;
     }
-    return this.monitor.latest() ? (this.live() ? ('ok' as const) : ('nodata' as const)) : ('loading' as const);
+    if (!this.monitor.latest()) {
+      return 'loading' as const;
+    }
+    if (!this.live()) {
+      return 'nodata' as const;
+    }
+    return this.monitor.stale() ? ('stale' as const) : ('ok' as const);
   });
+  protected readonly staleNote = computed(() =>
+    this.liveState() === 'stale' ? t().common.lastReading(formatWhen(this.monitor.sampleAt())) : '',
+  );
+
+  /** The root disk's figures come from the same sample, so they age with it. */
+  protected readonly diskState = computed(() => {
+    if (this.detail()?.state.disk['root'] == null && !this.live()) {
+      return 'nodata' as const;
+    }
+    return this.live() && this.monitor.stale() ? ('stale' as const) : ('ok' as const);
+  });
+  protected readonly diskNote = computed(() =>
+    this.diskState() === 'stale'
+      ? t().common.lastReading(formatWhen(this.monitor.sampleAt()))
+      : t().instance.summary.io(this.rate(this.live()?.read), this.rate(this.live()?.written)),
+  );
 
   protected readonly limitBytes = computed(() => {
     const total = this.live()?.memory_total ?? null;
@@ -815,19 +589,6 @@ export class InstancePage {
     });
   });
 
-  /** Every device with where it comes from, when that is not the instance itself. */
-  protected readonly deviceOrigins = computed(() => {
-    const d = this.detail();
-    if (!d) {
-      return [];
-    }
-    return Object.entries(d.devices).map(([name, options]) => ({
-      name,
-      type: options['type'] ?? '',
-      origin: !d.own_devices.includes(name) ? t().instance.resources.fromProfile : FIXED_DEVICES.includes(name) ? t().instance.resources.clusterNetworkPool : '',
-    }));
-  });
-
   protected readonly facts = computed(() => {
     const d = this.detail();
     if (!d) {
@@ -843,11 +604,13 @@ export class InstancePage {
       { label: m.created, value: formatWhen(d.created_at), mono: false, title: formatAbsolute(d.created_at) },
       { label: m.profiles, value: d.profiles.join(', ') || c.none, mono: true },
       { label: m.addresses, value: this.addresses() || UNKNOWN, mono: true },
-      { label: m.processes, value: String(this.live()?.processes ?? d.state.processes ?? UNKNOWN), mono: false },
+      // An old sample's count is not shown as current: what the page read stands in for it.
+      { label: m.processes, value: String((this.monitor.stale() ? null : this.live()?.processes) ?? d.state.processes ?? UNKNOWN), mono: false },
     ];
   });
 
   constructor() {
+    this.actions.reread = () => this.refresh();
     const release = this.monitor.acquire();
     const events = inject(EventsService);
     const releaseEvents = events.acquire();
@@ -859,7 +622,13 @@ export class InstancePage {
         untracked(() => this.soon());
       }
     });
+    effect(() => {
+      if (this.tab() === 'files') {
+        this.filesOpened.set(true);
+      }
+    });
     inject(DestroyRef).onDestroy(() => {
+      this.destroyed = true;
       release();
       releaseEvents();
       if (this.timer) {
@@ -880,7 +649,7 @@ export class InstancePage {
   }
 
   ngOnInit(): void {
-    void this.refresh(true);
+    void this.refresh();
   }
 
   protected terminalUrl(): string {
@@ -897,7 +666,12 @@ export class InstancePage {
     return `/vga/?${new URLSearchParams({ project: this.project(), name: this.name() })}`;
   }
 
-  protected async refresh(withRows = false): Promise<void> {
+  /**
+   * Reads the instance and its history, and reads again in 10 s. It sets what the page shows
+   * and never a form: the tabs follow `detail` by their own rules. A read that finishes after
+   * the page is gone starts no new one.
+   */
+  protected async refresh(): Promise<void> {
     try {
       const [detail, history] = await Promise.all([
         this.api.instance(this.project(), this.name()),
@@ -905,116 +679,25 @@ export class InstancePage {
       ]);
       this.detail.set(detail);
       this.history.set(history.actions);
-      if (withRows || !this.editing()) {
-        this.resetRows(detail);
-      }
-      if (withRows) {
-        this.resetSchedule(detail);
-      }
     } catch (error) {
-      this.error.set(apiErrorMessage(error, t().instance.readFailed));
+      // With no connection the shell's banner says so.
+      if (!isUnreachable(error)) {
+        this.error.set(apiErrorMessage(error, t().instance.readFailed));
+      }
     }
     if (this.timer) {
       clearTimeout(this.timer);
     }
-    this.timer = setTimeout(() => void this.refresh(), POLL_MS);
-  }
-
-  private resetSchedule(detail: InstanceDetail): void {
-    const every = detail.config['snapshots.schedule'] ?? '';
-    const preset = this.scheduleOptions().some((o) => o.value === every && o.value !== 'cron');
-    this.schedule = {
-      every: preset ? every : 'cron', cron: preset ? '' : every,
-      expiry: detail.config['snapshots.expiry'] ?? '',
-      stopped: detail.config['snapshots.schedule.stopped'] === 'true',
-    };
-  }
-
-  /** The config keys the schedule form changes: what to set, what to unset. */
-  private scheduleDiff(): { set: Record<string, string>; unset: string[] } {
-    const config = this.detail()?.config ?? {};
-    const wanted: Record<string, string> = {
-      'snapshots.schedule': (this.schedule.every === 'cron' ? this.schedule.cron : this.schedule.every).trim(),
-      'snapshots.expiry': this.schedule.expiry.trim(),
-      'snapshots.schedule.stopped': this.schedule.stopped ? 'true' : '',
-    };
-    const set: Record<string, string> = {};
-    const unset: string[] = [];
-    for (const [key, value] of Object.entries(wanted)) {
-      if (value && value !== config[key]) {
-        set[key] = value;
-      } else if (!value && key in config) {
-        unset.push(key);
-      }
-    }
-    return { set, unset };
-  }
-
-  protected scheduleChanges(): number {
-    const { set, unset } = this.scheduleDiff();
-    return Object.keys(set).length + unset.length;
-  }
-
-  protected async saveSchedule(): Promise<void> {
-    const changes = this.scheduleDiff();
-    await this.run('config', () => this.api.instanceConfig(this.project(), this.name(), changes), t().instance.snapshots.scheduleSaved);
-  }
-
-  protected startEditingDevices(): void {
-    const d = this.detail()!;
-    this.originalDevices = deviceRows(d.devices, d.own_devices.filter((n) => !FIXED_DEVICES.includes(n)));
-    this.deviceRows = this.originalDevices.map((row) => ({ ...row }));
-    this.editingDevices.set(true);
-  }
-
-  /** A method, like `changes()`: the rows are edited in place. */
-  protected deviceChanges(): { set: DeviceRow[]; unset: string[] } | null {
-    const kept = new Set(this.deviceRows.map((r) => r.name));
-    const unset = this.originalDevices.map((r) => r.name).filter((name) => !kept.has(name));
-    const set = this.deviceRows.filter((r) => r.original !== `${r.type}\n${r.options}`);
-    return set.length || unset.length ? { set, unset } : null;
-  }
-
-  protected async saveDevices(): Promise<void> {
-    const changes = this.deviceChanges()!;
-    const set = devicesOf(changes.set);
-    if (typeof set === 'string') {
-      this.error.set(set);
-      return;
-    }
-    if (Object.keys(set).some(this.fixedDevice)) {
-      this.error.set(t().instance.resources.fixedDevices);
-      return;
-    }
-    const ok = await this.run('devices', () => this.api.instanceDevices(this.project(), this.name(), { set, unset: changes.unset }), t().instance.resources.devicesSaved);
-    if (ok) {
-      this.editingDevices.set(false);
+    if (!this.destroyed) {
+      this.timer = setTimeout(() => void this.refresh(), POLL_MS);
     }
   }
 
-  private resetRows(detail: InstanceDetail): void {
-    this.removedKeys = [];
-    this.rows.set(Object.entries(detail.config).map(([key, value]) => ({ key, value, original: value })));
-  }
-
-  private async run(action: string, call: () => Promise<{ outcome: string; message: string }>, done: string): Promise<boolean> {
-    this.running.set(action);
-    this.error.set('');
-    try {
-      const result = await call();
-      if (result.outcome === 'succeeded') {
-        this.toasts.show(done);
-        return true;
-      }
-      this.error.set(result.message);
-      return false;
-    } catch (error) {
-      this.error.set(apiErrorMessage(error, t().common.incusRefused));
-      return false;
-    } finally {
-      this.running.set('');
-      await this.refresh(true);
-    }
+  protected openDelete(): void {
+    this.menu.set(false);
+    this.typedDelete = '';
+    this.deleteError.set('');
+    this.deleting.set(true);
   }
 
   protected async openDialog(which: 'rename' | 'move' | 'copy' | 'rebuild'): Promise<void> {
@@ -1023,6 +706,7 @@ export class InstancePage {
     this.newName = which === 'copy' ? t().instance.dialogs.copy.defaultName(d.name) : d.name;
     this.rebuildImage = '';
     this.typedRebuild = '';
+    this.dialogError.set('');
     this.dialog.set(which);
     if (which === 'move' || which === 'copy') {
       try {
@@ -1041,7 +725,7 @@ export class InstancePage {
   }
 
   protected dialogAction(): string {
-    const busy = this.running() === this.dialog();
+    const busy = this.dialogBusy();
     const m = t().instance.dialogs;
     return {
       rename: busy ? m.rename.busy : m.rename.action, move: busy ? m.move.busy : m.move.action,
@@ -1069,6 +753,7 @@ export class InstancePage {
     }
   }
 
+  /** A refusal stays in the dialog, with what was typed; the dialog closes on success. */
   protected async submitDialog(): Promise<void> {
     const which = this.dialog();
     const [project, name] = [this.project(), this.name()];
@@ -1087,14 +772,14 @@ export class InstancePage {
     if (!which) {
       return;
     }
-    const ok = await this.run(which, calls[which], done[which]);
+    const ok = await this.actions.run(which, this.dialogError, calls[which], done[which]);
     if (ok) {
       this.dialog.set('');
       if (which === 'rename') {
-        // The same page under the new name: run()'s read of the old one found nothing.
+        // The same page under the new name: the read of the old one after the action found nothing.
         await this.router.navigate(['/instances', project, newName]);
         this.error.set('');
-        await this.refresh(true);
+        await this.refresh();
       }
     }
   }
@@ -1104,44 +789,13 @@ export class InstancePage {
   }
 
   protected state(action: StateAction): Promise<boolean> {
-    return this.run(action, () => this.api.instanceState(this.project(), this.name(), action), t().instance.states[action].done(this.name()));
+    return this.actions.run(action, this.error, () => this.api.instanceState(this.project(), this.name(), action), t().instance.states[action].done(this.name()));
   }
 
-  protected snapshot(): Promise<boolean> {
-    const snapshot = this.snapshotName.trim();
-    this.snapshotName = '';
-    return this.run('snapshot', () => this.api.snapshotCreate(this.project(), this.name(), snapshot), t().instance.snapshots.created(snapshot));
-  }
-
-  protected async restore(): Promise<void> {
-    const snapshot = this.restoring();
-    const ok = await this.run('restore', () => this.api.snapshotRestore(this.project(), this.name(), snapshot, this.typedRestore), t().instance.snapshots.restored(snapshot));
-    if (ok) {
-      this.restoring.set('');
-    }
-  }
-
-  protected backup(): Promise<boolean> {
-    const backup = this.backupName.trim();
-    this.backupName = '';
-    return this.run('backup', () => this.api.backupCreate(this.project(), this.name(), backup, this.backupHours), t().instance.backups.created(backup));
-  }
-
-  protected deleteBackup(backup: string): Promise<boolean> {
-    return this.run('backup-delete', () => this.api.backupDelete(this.project(), this.name(), backup), t().instance.backups.deleted(backup));
-  }
-
-  protected backupUrl(backup: string): string {
-    return this.api.backupExportUrl(this.project(), this.name(), backup);
-  }
-
-  protected deleteSnapshot(snapshot: string): Promise<boolean> {
-    return this.run('snapshot-delete', () => this.api.snapshotDelete(this.project(), this.name(), snapshot), t().instance.snapshots.deleted(snapshot));
-  }
-
+  /** Runs by itself, without `actions.run`: on success the page leaves and there is nothing to read again. */
   protected async remove(): Promise<void> {
     this.running.set('delete');
-    this.error.set('');
+    this.deleteError.set('');
     try {
       const result = await this.api.instanceDelete(this.project(), this.name(), this.typedDelete);
       if (result.outcome === 'succeeded') {
@@ -1150,76 +804,11 @@ export class InstancePage {
         await this.router.navigate(['/instances']);
         return;
       }
-      this.error.set(result.message);
+      this.deleteError.set(result.message || t().instance.deleteFailed);
     } catch (error) {
-      this.error.set(apiErrorMessage(error, t().instance.deleteFailed));
+      this.deleteError.set(apiErrorMessage(error, t().instance.deleteFailed));
     } finally {
       this.running.set('');
-    }
-  }
-
-  protected locked(key: string): boolean {
-    return LOCKED.test(key);
-  }
-
-  protected startEditing(): void {
-    this.resetRows(this.detail()!);
-    this.editing.set(true);
-    if (!this.configKeys().length) {
-      void this.loadConfigKeys();
-    }
-  }
-
-  /** Incus's own list for this version, for completion and descriptions. Without it, editing
-   * still works: Incus checks every key on save. */
-  private async loadConfigKeys(): Promise<void> {
-    try {
-      const keys = (await this.api.configKeys()).keys;
-      this.about = describeKeys(keys);
-      this.configKeys.set(keys);
-    } catch {
-      this.configKeys.set([]);
-    }
-  }
-
-  protected describeKey(key: string): ConfigKey | null {
-    return this.about(key);
-  }
-
-  protected discard(): void {
-    this.resetRows(this.detail()!);
-    this.editing.set(false);
-  }
-
-  protected addRow(): void {
-    this.rows.update((rows) => [...rows, { key: '', value: '', original: null }]);
-  }
-
-  protected removeRow(index: number): void {
-    const row = this.rows()[index];
-    if (row.original !== null) {
-      this.removedKeys.push(row.key);
-    }
-    this.rows.update((rows) => rows.filter((_, i) => i !== index));
-  }
-
-  /** A method, not a computed: ngModel edits the rows in place, which no signal sees. */
-  protected changes(): number {
-    return this.removedKeys.length + this.rows().filter((r) => !!r.key.trim() && r.value !== r.original).length;
-  }
-
-  protected async saveConfig(): Promise<void> {
-    const set: Record<string, string> = {};
-    for (const row of this.rows()) {
-      if (row.key.trim() && row.value !== row.original) {
-        set[row.key.trim()] = row.value;
-      }
-    }
-    this.saving.set(true);
-    const ok = await this.run('config', () => this.api.instanceConfig(this.project(), this.name(), { set, unset: [...this.removedKeys] }), t().instance.resources.configSaved);
-    this.saving.set(false);
-    if (ok) {
-      this.editing.set(false);
     }
   }
 

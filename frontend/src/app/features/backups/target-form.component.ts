@@ -15,7 +15,7 @@ import { FormValues, initialValues, kindLabel, mustFill, settingsBody, trimSlash
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <corral-dialog [heading]="target() ? t().backups.editHeading(target()!.name) : t().backups.add"
-                   [open]="isOpen()" (closed)="isOpen.set(false)">
+                   [open]="isOpen()" [busy]="saving()" (closed)="isOpen.set(false)">
       @if (isOpen()) {
         <form ngNativeValidate class="flex flex-col gap-4" (ngSubmit)="save()">
           @if (target()) {
@@ -83,7 +83,7 @@ import { FormValues, initialValues, kindLabel, mustFill, settingsBody, trimSlash
             <corral-alert tone="danger">{{ error() }}</corral-alert>
           }
           <div class="flex justify-end gap-2" corralFormActions>
-            <button corralButton type="button" (click)="isOpen.set(false)">{{ t().common.cancel }}</button>
+            <button corralButton type="button" [disabled]="saving()" (click)="isOpen.set(false)">{{ t().common.cancel }}</button>
             <button corralButton="primary" type="submit" [busy]="saving()" [disabled]="saving()">
               {{ saving() ? t().backups.testing : target() ? t().common.save : t().backups.create }}
             </button>

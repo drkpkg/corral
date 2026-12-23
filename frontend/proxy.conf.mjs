@@ -19,6 +19,17 @@ if (tokenFile) {
   headers.Authorization = `Bearer ${readFileSync(tokenFile, 'utf8').trim()}`;
 }
 
+// With corral down the dev server would answer 500 with no body. A proxy in front of corral
+// answers 502, which the panel reads as "no connection" (src/app/core/api-error.ts).
+function configure(proxy) {
+  proxy.on('error', (_error, _request, response) => {
+    if (typeof response?.writeHead === 'function' && !response.headersSent) {
+      response.writeHead(502, { 'Content-Type': 'text/plain' });
+      response.end('corral did not answer');
+    }
+  });
+}
+
 export default {
-  '/api': { target, secure: false, changeOrigin: true, ws: true, headers },
+  '/api': { target, secure: false, changeOrigin: true, ws: true, headers, configure },
 };

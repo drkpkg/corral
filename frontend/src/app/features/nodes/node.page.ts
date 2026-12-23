@@ -8,6 +8,7 @@ import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { t } from '../../core/i18n';
 import { MonitorService } from '../../core/monitor.service';
+import { Draft } from '../../shared/draft';
 import { UNKNOWN, formatAbsolute, formatBytes, formatNumber, formatPercent, formatUsedOf, formatWhen } from '../../shared/format';
 import { CORRAL_UI, Pages, TabItem, ToastService } from '../../shared/ui';
 
@@ -18,6 +19,19 @@ const DISK_KIND: Partial<Record<HardwareDisk['kind'], string>> = {
 };
 
 const SCHEDULER: MemberDetail['scheduler'][] = ['all', 'group', 'manual'];
+
+type MemberForm = Required<MemberChanges>;
+
+/** What the config form holds for a member. The lists are sorted, so the draft compares them. */
+function formOf(m: MemberDetail): MemberForm {
+  return {
+    description: m.description,
+    failure_domain: m.failure_domain,
+    groups: [...m.groups].sort(),
+    roles: m.roles.filter((r) => m.settable_roles.includes(r)).sort(),
+    scheduler: m.scheduler,
+  };
+}
 
 /**
  * One member: its hardware (/1.0/resources), what an admin can change (description, failure
@@ -40,7 +54,7 @@ const SCHEDULER: MemberDetail['scheduler'][] = ['all', 'group', 'manual'];
               {{ busy() === 'restore' ? t().nodes.detail.restoring : t().nodes.detail.restore }}
             </button>
           } @else {
-            <button corralButton type="button" [disabled]="!!busy()" (click)="typed = ''; evacuating.set(true)">{{ t().nodes.detail.evacuate }}</button>
+            <button corralButton type="button" [disabled]="!!busy()" (click)="typed = ''; evacuateError.set(''); evacuating.set(true)">{{ t().nodes.detail.evacuate }}</button>
           }
         }
       </corral-page-header>
@@ -145,7 +159,7 @@ const SCHEDULER: MemberDetail['scheduler'][] = ['all', 'group', 'manual'];
                       } @else {
                         <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
                           <corral-metric-card [label]="t().nodes.gpu.temperature" [state]="gpuState(live, live?.temperature)" [value]="unit(live?.temperature, '°C')"
-                                              [note]="live?.fan != null ? t().nodes.gpu.fan(unit(live!.fan, 'RPM', 0)) : ''" />
+                                              [note]="staleNote() || (live?.fan != null ? t().nodes.gpu.fan(unit(live!.fan, 'RPM', 0)) : '')" />
                           <corral-metric-card [label]="t().nodes.gpu.power" [state]="gpuState(live, live?.power)" [value]="unit(live?.power, 'W')"
                                               [of]="live?.power_max ? t().format.of(unit(live!.power_max, 'W')) : ''"
                                               [share]="ratio(live?.power, live?.power_max)">
@@ -231,17 +245,17 @@ const SCHEDULER: MemberDetail['scheduler'][] = ['all', 'group', 'manual'];
         @case ('config') {
           <form ngNativeValidate class="flex max-w-2xl flex-col gap-4 rounded-panel border border-line bg-surface p-5" (ngSubmit)="save()">
             <corral-field [label]="t().nodes.config.description" controlId="description">
-              <input corralControl id="description" name="description" [(ngModel)]="form.description" [disabled]="!auth.can('admin')" maxlength="255" />
+              <input corralControl id="description" name="description" [(ngModel)]="draft.value.description" [disabled]="!auth.can('admin')" maxlength="255" />
             </corral-field>
             <corral-field [label]="t().nodes.config.failureDomain" controlId="failure-domain" [hint]="t().nodes.config.failureDomainHint">
-              <input corralControl id="failure-domain" name="failure_domain" class="font-mono" [(ngModel)]="form.failure_domain" [disabled]="!auth.can('admin')" />
+              <input corralControl id="failure-domain" name="failure_domain" class="font-mono" [(ngModel)]="draft.value.failure_domain" [disabled]="!auth.can('admin')" />
             </corral-field>
 
             <fieldset class="flex flex-col gap-2">
               <legend class="mb-1 text-small font-medium">{{ t().nodes.config.groups }}</legend>
               @for (group of groupChoices(); track group) {
                 <label class="flex items-center gap-2 text-small">
-                  <input type="checkbox" [name]="'group-' + group" [ngModel]="form.groups.includes(group)" (ngModelChange)="toggle(form.groups, group, $event)" [disabled]="!auth.can('admin')" />
+                  <input type="checkbox" [name]="'group-' + group" [ngModel]="draft.value.groups.includes(group)" (ngModelChange)="toggle(draft.value.groups, group, $event)" [disabled]="!auth.can('admin')" />
                   <span class="font-mono">{{ group }}</span>
                 </label>
               }
@@ -259,7 +273,7 @@ const SCHEDULER: MemberDetail['scheduler'][] = ['all', 'group', 'manual'];
               }
               @for (role of m.settable_roles; track role) {
                 <label class="flex items-center gap-2 text-small">
-                  <input type="checkbox" [name]="'role-' + role" [ngModel]="form.roles.includes(role)" (ngModelChange)="toggle(form.roles, role, $event)" [disabled]="!auth.can('admin')" />
+                  <input type="checkbox" [name]="'role-' + role" [ngModel]="draft.value.roles.includes(role)" (ngModelChange)="toggle(draft.value.roles, role, $event)" [disabled]="!auth.can('admin')" />
                   <span class="font-mono">{{ role }}</span>
                 </label>
               }
@@ -269,7 +283,7 @@ const SCHEDULER: MemberDetail['scheduler'][] = ['all', 'group', 'manual'];
               <legend class="mb-1 text-small font-medium">{{ t().nodes.config.newInstances }}</legend>
               @for (option of scheduler; track option) {
                 <label class="flex items-baseline gap-2 text-small">
-                  <input type="radio" name="scheduler" [value]="option" [(ngModel)]="form.scheduler" [disabled]="!auth.can('admin')" />
+                  <input type="radio" name="scheduler" [value]="option" [(ngModel)]="draft.value.scheduler" [disabled]="!auth.can('admin')" />
                   <span>{{ t().nodes.config.scheduler[option].label }}</span> <span class="text-meta text-muted">{{ t().nodes.config.scheduler[option].hint }}</span>
                 </label>
               }
@@ -277,10 +291,10 @@ const SCHEDULER: MemberDetail['scheduler'][] = ['all', 'group', 'manual'];
 
             @if (auth.can('admin')) {
               <div class="flex gap-2">
-                <button corralButton="primary" type="submit" [busy]="busy() === 'save'" [disabled]="!!busy() || !dirty()">
+                <button corralButton="primary" type="submit" [busy]="busy() === 'save'" [disabled]="!!busy() || !draft.dirty">
                   {{ busy() === 'save' ? t().common.saving : t().common.save }}
                 </button>
-                <button corralButton type="button" [disabled]="!dirty()" (click)="reset(m)">{{ t().common.discard }}</button>
+                <button corralButton type="button" [disabled]="!draft.dirty" (click)="draft.discard()">{{ t().common.discard }}</button>
               </div>
             }
           </form>
@@ -307,7 +321,7 @@ const SCHEDULER: MemberDetail['scheduler'][] = ['all', 'group', 'manual'];
         }
       }
 
-      <corral-dialog [heading]="t().nodes.evacuate.heading(m.name)" [open]="evacuating()" (closed)="evacuating.set(false)">
+      <corral-dialog [heading]="t().nodes.evacuate.heading(m.name)" [open]="evacuating()" [busy]="busy() === 'evacuate'" (closed)="evacuating.set(false)">
         <p class="text-small">
           {{ t().nodes.evacuate.explain(evacuateMode === 'stop') }}
           {{ t().nodes.evacuate.stacksStop }}
@@ -322,8 +336,11 @@ const SCHEDULER: MemberDetail['scheduler'][] = ['all', 'group', 'manual'];
           <corral-field [label]="t().common.typeToConfirm(m.name)" controlId="confirm-evacuate">
             <input corralControl id="confirm-evacuate" name="confirm" class="font-mono" autocomplete="off" [(ngModel)]="typed" />
           </corral-field>
+          @if (evacuateError()) {
+            <corral-alert tone="danger">{{ evacuateError() }}</corral-alert>
+          }
           <div class="flex justify-end gap-2">
-            <button corralButton type="button" (click)="evacuating.set(false)">{{ t().common.cancel }}</button>
+            <button corralButton type="button" [disabled]="busy() === 'evacuate'" (click)="evacuating.set(false)">{{ t().common.cancel }}</button>
             <button corralButton="danger" type="submit" [busy]="busy() === 'evacuate'" [disabled]="typed !== m.name || !!busy()">
               {{ busy() === 'evacuate' ? t().nodes.evacuate.evacuating : t().nodes.evacuate.submit }}
             </button>
@@ -352,12 +369,14 @@ export class NodePage {
   protected readonly error = signal('');
   protected readonly busy = signal('');
   protected readonly evacuating = signal(false);
+  protected readonly evacuateError = signal('');
   protected readonly tab = signal('hardware');
   protected readonly scheduler = SCHEDULER;
   protected readonly t = t;
   protected typed = '';
   protected evacuateMode = 'stop';
-  protected form: Required<MemberChanges> = { description: '', failure_domain: '', groups: [], roles: [], scheduler: 'all' };
+  /** The config form. It follows the member until something is typed, and resets after its own save. */
+  protected readonly draft = new Draft<MemberForm>({ description: '', failure_domain: '', groups: [], roles: [], scheduler: 'all' });
 
   protected readonly tabs = computed<TabItem[]>(() => [
     { id: 'hardware', label: t().nodes.detail.hardware },
@@ -391,41 +410,17 @@ export class NodePage {
     try {
       const m = await this.api.member(this.name());
       this.member.set(m);
-      this.reset(m);
+      this.draft.read(formOf(m));
     } catch (error) {
       this.error.set(apiErrorMessage(error, t().nodes.detail.readFailed));
     }
-  }
-
-  protected reset(m: MemberDetail): void {
-    this.form = {
-      description: m.description,
-      failure_domain: m.failure_domain,
-      groups: [...m.groups],
-      roles: m.roles.filter((r) => m.settable_roles.includes(r)),
-      scheduler: m.scheduler,
-    };
-  }
-
-  protected dirty(): boolean {
-    const m = this.member();
-    if (!m) {
-      return false;
-    }
-    const roles = m.roles.filter((r) => m.settable_roles.includes(r));
-    return (
-      this.form.description !== m.description ||
-      this.form.failure_domain !== m.failure_domain ||
-      this.form.scheduler !== m.scheduler ||
-      [...this.form.groups].sort().join() !== [...m.groups].sort().join() ||
-      [...this.form.roles].sort().join() !== [...roles].sort().join()
-    );
   }
 
   protected toggle(list: string[], value: string, on: boolean): void {
     const at = list.indexOf(value);
     if (on && at < 0) {
       list.push(value);
+      list.sort();
     } else if (!on && at >= 0) {
       list.splice(at, 1);
     }
@@ -435,7 +430,8 @@ export class NodePage {
     this.busy.set('save');
     this.error.set('');
     try {
-      await this.api.updateMember(this.name(), this.form);
+      await this.api.updateMember(this.name(), this.draft.value);
+      this.draft.saved();
       this.toasts.show(t().nodes.detail.updated(this.name()), 'success');
       await this.load();
     } catch (error) {
@@ -445,31 +441,39 @@ export class NodePage {
     }
   }
 
+  /** A refusal stays in the dialog, with the mode chosen and the name typed. */
   protected async evacuate(): Promise<void> {
-    await this.changeState('evacuate', { mode: this.evacuateMode, confirm: this.typed });
-    this.evacuating.set(false);
+    if (await this.changeState('evacuate', { mode: this.evacuateMode, confirm: this.typed }, this.evacuateError)) {
+      this.evacuating.set(false);
+    }
   }
 
-  protected restore(): Promise<void> {
-    return this.changeState('restore');
+  protected async restore(): Promise<void> {
+    await this.changeState('restore');
   }
 
-  private async changeState(action: 'evacuate' | 'restore', options: { mode?: string; confirm?: string } = {}): Promise<void> {
+  private async changeState(
+    action: 'evacuate' | 'restore', options: { mode?: string; confirm?: string } = {}, error = this.error,
+  ): Promise<boolean> {
     this.busy.set(action);
-    this.error.set('');
+    error.set('');
+    let done = false;
     try {
       const result = await this.api.memberState(this.name(), action, options);
-      if (result.outcome === 'succeeded') {
+      done = result.outcome === 'succeeded';
+      if (done) {
         this.toasts.show(result.message, 'success');
       } else {
-        this.error.set(result.message);
+        error.set(result.message);
       }
-    } catch (error) {
-      this.error.set(apiErrorMessage(error, action === 'evacuate' ? t().nodes.detail.evacuateFailed : t().nodes.detail.restoreFailed));
+    } catch (failure) {
+      error.set(apiErrorMessage(failure, action === 'evacuate' ? t().nodes.detail.evacuateFailed : t().nodes.detail.restoreFailed));
     } finally {
-      this.busy.set('');
+      // Busy through the read, so the dialog's button cannot send it twice.
       await this.load();
+      this.busy.set('');
     }
+    return done;
   }
 
   protected kind(disk: HardwareDisk): string {
@@ -488,9 +492,15 @@ export class NodePage {
     return this.monitor.samples().map((s) => s.members[this.name()]?.gpus?.find((g) => g.pci === pci)?.[figure] ?? null);
   }
 
+  /** `stale`: the last sample is too old to stand for now, so the card greys. */
   protected gpuState(live: MonitorGpu | null, value: number | null | undefined) {
     if (!this.monitor.latest()) return 'loading' as const;
-    return live && value != null ? ('ok' as const) : ('nodata' as const);
+    if (!live || value == null) return 'nodata' as const;
+    return this.monitor.stale() ? ('stale' as const) : ('ok' as const);
+  }
+
+  protected staleNote(): string {
+    return this.monitor.stale() ? t().common.lastReading(formatWhen(this.monitor.sampleAt())) : '';
   }
 
   protected unit(value: number | null | undefined, unit: string, digits?: number): string {

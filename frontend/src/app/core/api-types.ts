@@ -246,6 +246,8 @@ export interface PlanAction {
   target: string;
   summary: string;
   timeout: number;
+  /** What the step is run with; its keys depend on the action (backend/domains/stacks/planner.py). */
+  params?: Record<string, string | null>;
 }
 
 export interface Plan {

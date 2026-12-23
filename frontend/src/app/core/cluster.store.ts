@@ -1,6 +1,6 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 
-import { apiErrorMessage } from './api-error';
+import { apiErrorMessage, isUnreachable } from './api-error';
 import {
   Cluster,
   InventoryInstance,
@@ -12,6 +12,7 @@ import {
   WarningsView,
 } from './api-types';
 import { ApiService } from './api.service';
+import { ConnectionService } from './connection.service';
 import { t } from './i18n';
 import { MonitorService } from './monitor.service';
 
@@ -59,11 +60,13 @@ export interface NodeRow {
 /**
  * What several views show at once (docs/design.md, "Dashboard"): the cluster, its members, every
  * instance and every stack, read every 15 s while a view holds it, joined with the live monitor
- * (ADR 0016). Unknown stays null all the way to the screen.
+ * (ADR 0016). Unknown stays null all the way to the screen, and so does a figure from a sample
+ * that is too old: `stale` keeps the totals for a greyed card, and the rows lose theirs.
  */
 @Injectable({ providedIn: 'root' })
 export class ClusterStore {
   private readonly api = inject(ApiService);
+  private readonly connection = inject(ConnectionService);
   readonly monitor = inject(MonitorService);
 
   readonly cluster = signal<Cluster | null>(null);
@@ -74,10 +77,22 @@ export class ClusterStore {
   readonly loadedAt = signal<number | null>(null);
   readonly error = signal('');
   readonly latest = this.monitor.latest;
+  readonly sampleAt = this.monitor.sampleAt;
+  readonly stale = this.monitor.stale;
+  /** The latest sample while it is recent enough to stand for now. */
+  private readonly fresh = computed(() => (this.stale() ? null : this.latest()));
 
   private users = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
   private releaseMonitor: (() => void) | null = null;
+
+  constructor() {
+    effect(() => {
+      if (this.connection.restored() > 0 && this.users > 0) {
+        untracked(() => void this.refresh());
+      }
+    });
+  }
 
   acquire(): () => void {
     this.users += 1;
@@ -121,12 +136,13 @@ export class ClusterStore {
       this.loadedAt.set(Date.now());
       this.error.set('');
     } catch (error) {
-      this.error.set(apiErrorMessage(error, t().dashboard.readFailed));
+      // With no connection the shell's banner says so, once for every page.
+      this.error.set(isUnreachable(error) ? '' : apiErrorMessage(error, t().dashboard.readFailed));
     }
   }
 
   readonly instanceRows = computed<InstanceRow[]>(() => {
-    const live = this.latest()?.instances ?? {};
+    const live = this.fresh()?.instances ?? {};
     return (this.inventory()?.instances ?? []).map((inventory) => {
       const key = `${inventory.project}/${inventory.name}`;
       const sample = inventory.status === 'Running' ? (live[key] ?? null) : null;
@@ -146,7 +162,7 @@ export class ClusterStore {
   });
 
   readonly nodes = computed<NodeRow[]>(() => {
-    const sample = this.latest();
+    const sample = this.fresh();
     const rows = this.instanceRows();
     return (this.members()?.members ?? []).map((member) => {
       const live = sample?.members[member.name] ?? null;
