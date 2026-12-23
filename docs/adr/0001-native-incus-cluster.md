@@ -49,7 +49,8 @@ which is a loop file, because a source is a path or a disk on that member's host
   Ubuntu 26.04, an address the host does not have, a token for another name, an Incus at another
   version or one that holds instances, pools or managed networks, and a disk with partitions or
   a signature. Then it installs the newest Zabbly build of the cluster's version (the API states
-  `7.5.1`, not the build), with the same key check as setup, and joins.
+  `7.5.1`, not the build), with the same key check as setup, and joins. When the
+  repository no longer has that version, it joins nothing and says how to upgrade the cluster first.
 - **A pending join is a running Incus operation of class `token`**, listed by
   `GET /1.0/operations`. It lasts 3 h (`cluster.join_token_expiry`). A second token for the same
   name cancels the first, and revoking deletes the operation. A name that is already a member is

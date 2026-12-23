@@ -4,6 +4,7 @@ import pytest
 from domains.cluster.connection import TRANSPORT
 from domains.cluster.models import Cluster
 from domains.stacks import actions
+from infrastructure import probes
 from infrastructure.database import db
 from infrastructure.queue import INLINE
 from shared.encryption import encrypt
@@ -62,6 +63,8 @@ def stacks_app(db_app, sim, monkeypatch):
     db_app.extensions[TRANSPORT] = httpx.MockTransport(sim)
     db_app.extensions[INLINE] = True
     monkeypatch.setattr(actions, "PROBE_INTERVAL", 0.01)
+    # The simulated member is corral's own host; test_vantage.py covers the others.
+    monkeypatch.setattr(probes, "on_this_host", lambda address: True)
     with db_app.app_context():
         db.session.add(Cluster(
             name="home", addresses=["https://192.0.2.10:8443"], server_cert=LAB_CERT,

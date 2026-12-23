@@ -17,7 +17,8 @@ from urllib.parse import urlsplit
 from domains.cluster import gpus, observation
 from domains.cluster.sizes import parse_size
 from domains.ingress.plan import plan_route_removal, plan_routes, routes_still_served
-from domains.stacks import addresses, interpolation, names
+from domains.operations import evidence
+from domains.stacks import addresses, interpolation, names, vantage
 from domains.stacks.actions import ACTIONS
 from domains.stacks.observe import everything, observe, owned_objects, snapshot
 from infrastructure.incus import IncusError, IncusUnreachable, NotFound, ScopeError
@@ -372,17 +373,12 @@ def plan_apply(incus, cluster, stack, revision, secrets_set: set[str]) -> PlanRe
                                        {**base, "files": files}))
         if needs_start:
             actions.append(_action("start-instance", target, f"  {service_name}: start", base))
-            ready = (service.get("probes") or {}).get("ready")
-            if ready:
-                probe = {k: v for k, v in ready.items() if k in ("http", "tcp", "exec")}
-                if "exec" in probe:
-                    probe["exec"] = [_render(a, values, False) for a in probe["exec"]]
-                timeout = seconds(ready["timeout"])
-                kind = next(iter(probe))
-                actions.append(_action("probe-ready", target,
-                                       f"  {service_name}: wait for ready ({kind}, "
-                                       f"{ready['timeout']})",
-                                       {**base, "probe": probe}, timeout))
+        ready = (service.get("probes") or {}).get("ready")
+        if ready and (needs_start or not evidence.proven(stack.id, "probe-ready", target)):
+            action, problem = _ready_action(incus, facts, service_name, ready, base, values)
+            actions.append(action)
+            if problem:
+                problems.append(problem)
         if (service.get("probes") or {}).get("live"):
             notes.append(f"{service_name}: live probes are not run yet (PLAN 5.4)")
     for leftover in owned_instances.values():
@@ -412,6 +408,27 @@ def plan_apply(incus, cluster, stack, revision, secrets_set: set[str]) -> PlanRe
     observed = [snapshot(owned), routed.observed] + ([gpu_observed] if gpu_observed else [])
     return PlanResult(document, _hash(document, observed,
                                       revision.digest, sorted(secrets_set)), facts.member)
+
+
+def _ready_action(incus, facts: _Facts, service_name: str, ready: dict, base: dict,
+                  values: dict) -> tuple[dict, str | None]:
+    """(the probe-ready action, a problem). An `http` or `tcp` probe also says where it runs from
+    when that is not corral's own host (domains/stacks/vantage.py)."""
+    probe = {k: v for k, v in ready.items() if k in ("http", "tcp", "exec")}
+    kind = next(iter(probe))
+    params, problem = {**base, "probe": probe}, None
+    if kind == "exec":
+        probe["exec"] = [_render(a, values, False) for a in probe["exec"]]
+    else:
+        via, refused = vantage.choose(incus, facts.member, facts.member_address)
+        if via:
+            params["via"] = via
+        if refused:
+            problem = (f"spec.services.{service_name}.probes.ready: a {kind} probe on "
+                       f"{facts.member} runs from its ingress: {refused}")
+    return _action("probe-ready", base["name"],
+                   f"  {service_name}: wait for ready ({kind}, {ready['timeout']})",
+                   params, seconds(ready["timeout"])), problem
 
 
 def _gpus(incus, stack, services: dict, facts: _Facts,

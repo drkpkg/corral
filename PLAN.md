@@ -250,8 +250,14 @@ booked-against-used view over time.
 
 ## 6. Backups, moves and templates
 
-1. Backups as declared (`pre` hooks, volume export to an S3 target, retention, verification by
-   restore).
+Next after the fixes of 2026-12-23, ahead of phase 3 (decided 2026-12-23). corral is a stack
+manager first, so backups start from what a stack declares.
+
+1. Backups as declared (`pre` hooks, volume export to a target, retention, verification by
+   restore). Targets are S3 and FTP, each an adapter behind one interface, so that adding another
+   changes nothing in the schedule, the retention or the restore. The ADR comes first. Both FTPS
+   and plain FTP are accepted (decided 2026-12-23): FTPS is the default, and plain FTP, which sends
+   the password and the data in clear, only when the target asks for it explicitly.
 2. Restore into a stack through an explicit volume map.
 3. Moving a stack between members (ADR 0008), and member evacuation as a reviewed list of moves.
 4. Templates: parametrised manifests that render into a stack. Odoo becomes one of them.

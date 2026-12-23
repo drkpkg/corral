@@ -127,6 +127,8 @@ that before a manifest exists. `$${` is a literal `${`, for shell scripts in `fi
 - `ready` gates the plan. A step that creates, restarts or replaces a service completes only when
   `ready` passes within `timeout`. A blue-green swap waits for it.
 - `live` feeds monitoring only. It never restarts anything by itself (ADR 0005).
+- On a member other than corral's own host, `http` and `tcp` need that member's ingress enabled
+  (ADR 0014). `exec` does not.
 - These probe kinds exist: `http`, `tcp` and `exec`. A probe's result has three states (`pass`,
   `fail`, `unknown`), and "could not run the probe" is `unknown`, never `fail`.
 

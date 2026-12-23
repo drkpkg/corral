@@ -25,7 +25,7 @@ from domains.operations.dispatcher import (
     succeeded,
     unknown,
 )
-from domains.stacks import interpolation
+from domains.stacks import interpolation, vantage
 from infrastructure import probes
 from infrastructure.incus import Outcome, Owner, OwnershipError
 from infrastructure.incus.ownership import STACK_KEY
@@ -212,9 +212,9 @@ def _probe_once(ctx: StepContext, probe: dict) -> tuple[str, str]:
     if address is None:
         return probes.UNKNOWN, "the instance has no IPv4 address on eth0 yet"
     if "tcp" in probe:
-        return probes.tcp(address, probe["tcp"]["port"])
+        return vantage.of(ctx).tcp(address, probe["tcp"]["port"])
     http = probe["http"]
-    return probes.http(address, http["port"], http["path"], http["expect"])
+    return vantage.of(ctx).http(address, http["port"], http["path"], http["expect"])
 
 
 def probe_ready(ctx: StepContext) -> StepResult:

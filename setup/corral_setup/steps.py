@@ -12,13 +12,12 @@ import ssl
 import time
 import urllib.request
 
-from corral_setup import render, tls
+from corral_setup import incus_version, render, tls
 from corral_setup.context import (
     CLIENT_CERT,
     CLIENT_KEY,
     ENV_FILE,
     ETC,
-    INCUS_PACKAGE_VERSION,
     INGRESS_PORTS,
     KEYTAB,
     MANAGE,
@@ -31,6 +30,7 @@ from corral_setup.context import (
     ZABBLY_KEY_URL,
 )
 from corral_setup.runner import Action, Finding, Step
+from corral_setup.ui import Abort
 
 BRIDGE_CIDR = "10.97.0.1/24"
 KADM5_ACL = "/etc/krb5kdc/kadm5.acl"
@@ -87,7 +87,10 @@ class Incus(Step):
         if not host.which("incus"):
             return Finding("absent", "Incus is not installed", [
                 Action(f"add the Zabbly repository (key {ZABBLY_KEY_FINGERPRINT[-16:]}) and "
-                       f"install incus {INCUS_PACKAGE_VERSION}", lambda: self._install(ctx)),
+                       f"install its newest tested Incus "
+                       f"({incus_version.text(incus_version.OLDEST)} to "
+                       f"{incus_version.text(incus_version.NEWEST_TESTED)})",
+                       lambda: self._install(ctx)),
                 Action(f"bootstrap a cluster of one, {ctx.member_name} at {ctx.member_address}, "
                        f"with pool {ctx.pool['name']} and bridge incusbr0",
                        lambda: self._bootstrap(ctx)),
@@ -136,9 +139,26 @@ class Incus(Step):
                    "Enabled: yes\nTypes: deb\nURIs: https://pkgs.zabbly.com/incus/stable\n"
                    "Suites: resolute\nComponents: main\nArchitectures: amd64\n"
                    "Signed-By: /etc/apt/keyrings/zabbly.asc\n")
-        host.apt_install([f"incus={INCUS_PACKAGE_VERSION}",
-                          f"incus-client={INCUS_PACKAGE_VERSION}", "btrfs-progs"])
+        build = self._choose_build(ctx)
+        host.apt_install([f"incus={build.package}", f"incus-client={build.package}",
+                          "btrfs-progs"])
         ctx.installed.append("incus")
+
+    def _choose_build(self, ctx) -> incus_version.Build:
+        ctx.host.run(["apt-get", "update", "-qq"])
+        builds = incus_version.offered(ctx.host.run(["apt-cache", "madison", "incus"]).stdout)
+        build = incus_version.choose(builds)
+        if build is None:
+            raise RuntimeError(f"the Zabbly repository offers no Incus that corral supports "
+                               f"({incus_version.text(incus_version.OLDEST)} or later, same "
+                               f"series); it has {', '.join(b.name for b in builds) or 'none'}")
+        if not build.tested and not ctx.console.confirm(
+                "incus_untested", f"the repository only has Incus {build.name}, newer than the "
+                f"last version corral was tested with "
+                f"({incus_version.text(incus_version.NEWEST_TESTED)}). Install it?",
+                default=False):
+            raise Abort(f"Incus {build.name} was not accepted")
+        return build
 
     def _bootstrap(self, ctx):
         if ctx.pool["kind"] == "existing":

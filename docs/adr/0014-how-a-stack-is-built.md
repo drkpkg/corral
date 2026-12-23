@@ -30,10 +30,18 @@ the first apply on the lab had to answer:
 - **A service's host name is `<instance>.<dns.domain>`.** `dns.domain` is read from the stack
   network, and is `incus` when the network does not set one. The plan renders it, so a domain
   change makes every plan that uses it stale.
-- **`tcp` and `http` probes run from corral's host** to the instance's IPv4 address on `eth0`.
-  `exec` probes go through the Incus API. In `co-located` mode corral's host is on the bridge.
-  In `control` mode it is not, and those probes are `unknown` until that mode gets its own way in
-  (ADR 0010). An exec that cannot run is `unknown`, never `fail`: a missing command is an
+- **`tcp` and `http` probes run on the instance's member**, to its IPv4 address on `eth0`. When
+  corral's host is that member, they run from the host. Otherwise they run in the member's ingress
+  instance, which is on the same bridge, through the Incus API (`domains/stacks/vantage.py`). A
+  plan for another member with such a probe is refused until its ingress is enabled. This also
+  covers `control` mode (ADR 0010). Every member's bridge can use the same subnet, so the address
+  means nothing from another host: measured on 2026-12-23, a stack on `node02` was called ready
+  because an unrelated instance on `node01` had its address and answered 200.
+- **A check counts only once it has passed.** A ready probe or a route check whose last step did
+  not succeed is planned again, even when nothing is left to build
+  (`domains/operations/evidence.py`). Before 2026-12-23 the next plan left it out, and a stack that
+  never passed became `active`.
+- `exec` probes go through the Incus API. An exec that cannot run is `unknown`, never `fail`: a missing command is an
   operation `Failure` with "Command not found" and return 127, not an exit code from the
   service (measured 2026-10-13).
 - **One worker, `corral-worker.service`, runs the `operations` queue.** It is an RQ

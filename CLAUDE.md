@@ -109,6 +109,10 @@ tests start throwaway realms.
   overwrites or removes the file (ADR 0007). Caddy's admin API is never called by corral.
 - **Instances get no profile.** Their devices come from the cluster's stack pool and network and
   from the manifest (ADR 0014).
+- **Modular by design.** What can vary (a backup target, a DNS provider, where a probe runs) is an
+  interface with one adapter per kind, chosen in one place; the domain never branches on the kind.
+  Domain code depends on the interface, and I/O stays in `infrastructure/`. Each module has one
+  reason to change. Add an interface when a second kind exists or is planned, not before.
 
 ## Verifying a change
 

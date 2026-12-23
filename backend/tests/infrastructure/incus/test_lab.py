@@ -73,7 +73,8 @@ def test_unknown_project_and_member_are_refused(incus):
 
 
 def test_a_stack_lifecycle_with_the_guard_in_the_way(incus, stack):
-    scope = incus.scope("default")
+    # One member, as corral does: untargeted, the volume and the instance may land on two.
+    scope = incus.scope("default", target=incus.members()[0]["server_name"])
     volume, web = _name("lab-data"), _name("lab-web")
     data_owner = Owner(stack=stack, revision=1, volume="data")
     web_owner = Owner(stack=stack, revision=1, service="web")
