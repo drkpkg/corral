@@ -202,13 +202,16 @@ export interface HardwareGpu {
   holders: { instance: string; kind: 'vm' | 'container'; type: string; running: boolean }[] | null;
 }
 
+/** `restoring`: an operation of a restore holds the stack (ADR 0020). */
+export type StackStatus = 'new' | 'applying' | 'active' | 'failed' | 'unknown' | 'deleting' | 'deleted' | 'restoring';
+
 export interface Stack {
   id: string;
   name: string;
   project: string;
   member: string | null;
   role: 'ingress' | null;
-  status: string;
+  status: StackStatus;
   latest_revision: number;
   applied_revision: number | null;
   created_by: string;
@@ -276,15 +279,25 @@ export interface OperationStep {
   finished_at: string | null;
 }
 
-/** `backup` freezes the volumes, `backup-store` sends them (ADR 0020). */
-export type OperationKind = 'apply' | 'delete' | 'backup' | 'backup-store' | 'backup-check';
+/**
+ * `backup` freezes the volumes, `backup-store` sends them. `restore-import` reads a backup's
+ * volumes into new ones while the stack runs, `restore` puts them in place with the services
+ * stopped, and `restore-clear` deletes what a restore kept or left (ADR 0020).
+ */
+export type OperationKind =
+  | 'apply' | 'delete' | 'backup' | 'backup-store' | 'backup-check'
+  | 'restore-import' | 'restore' | 'restore-clear';
 
 export interface Operation {
   id: number;
   kind: OperationKind;
   status: string;
-  /** null for the backup kinds. */
+  /** null for the backup kinds, and for the second operation of a restore. */
   plan: string | null;
+  /** The restore it belongs to. */
+  restore: string | null;
+  /** The operation that follows it in the same restore. */
+  next: number | null;
   stack: string | null;
   error: string | null;
   created_by: string;
@@ -754,7 +767,10 @@ export interface Backup {
   /** `stored`: all of it is on the target. `readable`: corral read it all back and it matched. */
   status: 'running' | 'stored' | 'readable' | 'failed' | 'unknown';
   revision: number;
-  volumes: { name: string; bytes: number | null; sha256: string | null }[];
+  /** It has its description, and is stored or readable. */
+  restorable: boolean;
+  /** `size` is the volume's declared size, `bytes` its archive's. */
+  volumes: { name: string; size: string; bytes: number | null; sha256: string | null }[];
   /** The size of the volumes' archives. */
   bytes_read: number | null;
   /** What was sent after deduplication. */
@@ -774,4 +790,183 @@ export interface BackupsView {
   backups: Backup[];
   /** One stack's list only: the volumes its applied revision marks `backup: true`. */
   volumes?: string[];
+}
+
+export interface RestoreTargetVolume {
+  name: string;
+  size: string;
+  pool: string;
+}
+
+/** A stack a backup can be restored into. */
+export interface RestoreTarget {
+  stack: string;
+  /** The stack the backup was taken from. */
+  same: boolean;
+  status: StackStatus;
+  /** The revision the volume map is read against. */
+  revision: number;
+  applied: boolean;
+  /** An operation holds the stack now. */
+  open_operation: number | null;
+  /** A restore to continue or discard first. */
+  unfinished_restore: string | null;
+  volumes: RestoreTargetVolume[];
+}
+
+export interface RestoreOptions {
+  backup: Backup;
+  /** Why it cannot be restored, when `backup.restorable` is false. */
+  refusal: string | null;
+  targets: RestoreTarget[];
+}
+
+/**
+ * Every volume of the backup to a volume of the target, or the id of a restore to continue.
+ * `accept_unknown_spool` asks for the plan although nobody can read the space of `RestoreSpool`.
+ */
+export type RestoreRequest =
+  | { backup: string; volumes: Record<string, string>; accept_unknown_spool?: true }
+  | { continue: string };
+
+/** Where Incus writes each archive whole, on the target member, before it extracts it. */
+export interface RestoreSpool {
+  member: string;
+  /** The member's `storage.backups_volume`, as pool/volume. null: its own disk. */
+  volume: string | null;
+  /** The largest archive still to import, in bytes. 0: nothing is left to import. */
+  needed: number;
+  /** null: Incus does not say. */
+  free: number | null;
+  /** The plan was made without knowing `free`, because its request said so. */
+  accepted: boolean;
+}
+
+export interface RestorePlanVolume {
+  from: string;
+  to: string;
+  mode: 'replace' | 'create';
+  /** The volume in Incus after the restore. */
+  name: string;
+  pool: string;
+  size: string;
+  backup_size: string;
+  bytes: number;
+  /** Its name while it is imported. */
+  incoming: string;
+  /** The name the replaced volume is kept under. */
+  kept: string | null;
+  /** True only in a plan that continues a restore. */
+  imported: boolean;
+}
+
+export type RestoreSecretState = 'same' | 'differs' | 'set' | 'only-in-backup' | 'not-in-backup';
+
+export interface RestorePlanService {
+  service: string;
+  instance: string;
+  status: string;
+  stop: boolean;
+  start: boolean;
+  probe: 'http' | 'tcp' | 'exec' | null;
+}
+
+interface PlanBase {
+  id: string;
+  status: 'ready' | 'applied' | 'stale';
+  hash: string;
+  stack: string;
+  project: string;
+  member: string;
+  from_revision: number | null;
+  created_by: string;
+  created_at: string;
+  notes: string[];
+  books: Record<string, number>;
+}
+
+export interface RestorePlan extends PlanBase {
+  kind: 'restore';
+  revision: number;
+  /** Equal to `id` unless the plan continues a restore. */
+  restore: string;
+  continues: string | null;
+  backup: {
+    id: string;
+    stack: string;
+    target: string;
+    status: 'stored' | 'readable';
+    revision: number;
+    created_at: string;
+    same_stack: boolean;
+    description: string;
+  };
+  volumes: RestorePlanVolume[];
+  /** Names only. */
+  secrets: { name: string; state: RestoreSecretState }[];
+  services: RestorePlanService[];
+  space: { pool: string; member: string; needed: number; free: number }[];
+  spool: RestoreSpool;
+  actions: (PlanAction & { phase: 'import' | 'swap' })[];
+}
+
+/** `kept`: a volume a restore replaced. `left`: one an unfinished restore imported. */
+export type RestoreVolumeKind = 'kept' | 'left';
+
+export interface ClearPlan extends PlanBase {
+  kind: 'restore-clear';
+  revision: number | null;
+  restore: string;
+  volumes: { name: string; role: string; pool: string; size: string; kind: RestoreVolumeKind }[];
+  actions: PlanAction[];
+}
+
+export type AnyPlan = Plan | RestorePlan | ClearPlan;
+
+/** `used` null: Incus could not say. */
+export interface RestoreVolume {
+  name: string;
+  pool: string;
+  member: string | null;
+  size: string | null;
+  used: number | null;
+}
+
+export interface StackRestore {
+  id: string;
+  /** null: the backup's record is gone. */
+  backup: { id: string; stack: string; created_at: string } | null;
+  status: 'running' | 'completed' | 'failed' | 'unknown';
+  error: string | null;
+  created_by: string;
+  created_at: string;
+  finished_at: string | null;
+  /** Its newest operation. */
+  operation: number | null;
+  continuable: boolean;
+  discardable: boolean;
+  volumes: {
+    /** The stack's volume it is for, or was. */
+    role: string;
+    from: string;
+    /** null: not in Incus, or not known when `incus` is unknown. */
+    kept: RestoreVolume | null;
+    incoming: RestoreVolume | null;
+  }[];
+}
+
+export interface UnrecordedRestoreVolume extends RestoreVolume {
+  restore: string;
+  role: string;
+  kind: RestoreVolumeKind;
+}
+
+export interface StackRestores {
+  /** `unknown`: the volumes could not be read, so none is shown as absent. */
+  incus: 'ok' | 'unknown';
+  reason: string | null;
+  /** Newest first. */
+  restores: StackRestore[];
+  /** Volumes that carry a restore's keys and have no record. */
+  unrecorded: UnrecordedRestoreVolume[];
 }

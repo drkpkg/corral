@@ -11,7 +11,7 @@ from infrastructure.restic import Restic
 from infrastructure.targets import open_target
 from tests.infrastructure.targets import servers
 
-DATA = os.urandom(3 << 20)
+DATA = os.urandom(20 << 20)     # restic cuts chunks of up to 8 MiB: the last one is under half
 
 
 class Memory:

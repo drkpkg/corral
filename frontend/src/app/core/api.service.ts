@@ -4,10 +4,12 @@ import { firstValueFrom } from 'rxjs';
 
 import {
   ActivityEvent,
+  AnyPlan,
   Backup,
   BackupTarget,
   BackupsView,
   BackupTargetsView,
+  ClearPlan,
   Cluster,
   ConfigKey,
   CreateInstanceResult,
@@ -31,9 +33,13 @@ import {
   PoolsView,
   PutStackResult,
   RemoteImagesView,
+  RestoreOptions,
+  RestorePlan,
+  RestoreRequest,
   Revision,
   SettingValue,
   Stack,
+  StackRestores,
   TrustView,
   ValidateResult,
   WarningsView,
@@ -108,6 +114,12 @@ export class ApiService {
   createStackBackup = (stack: string, target: string) =>
     this.send<Backup>('POST', `/stacks/${enc(stack)}/backups`, { target });
   checkStackBackup = (id: string) => this.send<Backup>('POST', `/backups/${enc(id)}/check`);
+  restoreOptions = (id: string) => this.get<RestoreOptions>(`/backups/${enc(id)}/restore-options`);
+  restorePlan = (stack: string, body: RestoreRequest) =>
+    this.send<RestorePlan>('POST', `/stacks/${enc(stack)}/restore-plans`, body);
+  stackRestores = (stack: string) => this.get<StackRestores>(`/stacks/${enc(stack)}/restores`);
+  restoreClearPlan = (stack: string, restore: string) =>
+    this.send<ClearPlan>('POST', `/stacks/${enc(stack)}/restores/${enc(restore)}/delete-plans`);
 
   stacks = () => this.get<{ stacks: Stack[] }>('/stacks');
   stack = (name: string) => this.get<Stack>(`/stacks/${enc(name)}`);
@@ -121,7 +133,7 @@ export class ApiService {
     this.send<unknown>('PUT', `/stacks/${enc(stack)}/secrets/${enc(secret)}`, { value });
   plan = (stack: string, kind: 'apply' | 'delete') =>
     this.send<Plan>('POST', `/stacks/${enc(stack)}/plans`, { kind });
-  getPlan = (id: string) => this.get<Plan>(`/plans/${enc(id)}`);
+  getPlan = (id: string) => this.get<AnyPlan>(`/plans/${enc(id)}`);
   apply = (planId: string) => this.send<Operation>('POST', `/plans/${enc(planId)}/apply`);
   operation = (id: number) => this.get<Operation>(`/operations/${id}`);
   resume = (id: number) => this.send<Operation>('POST', `/operations/${id}/resume`);

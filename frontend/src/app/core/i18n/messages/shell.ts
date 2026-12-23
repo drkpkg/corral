@@ -20,7 +20,7 @@ export const es = {
   titles: {
     login: 'Entrar', dashboard: 'Dashboard', map: 'Mapa', instances: 'Instancias',
     newInstance: 'Nueva instancia', instance: 'Instancia', nodes: 'Nodos', node: 'Nodo',
-    storage: 'Almacenamiento', backups: 'Copias', images: 'Imágenes', activity: 'Actividad', stacks: 'Stacks',
+    storage: 'Almacenamiento', backups: 'Copias', restore: 'Restaurar copia', images: 'Imágenes', activity: 'Actividad', stacks: 'Stacks',
     newStack: 'Nuevo stack', stack: 'Stack', editStack: 'Editar stack', plan: 'Plan',
     operation: 'Operación', settings: 'Ajustes',
   },
@@ -56,7 +56,7 @@ export const en: typeof es = {
   titles: {
     login: 'Sign in', dashboard: 'Dashboard', map: 'Map', instances: 'Instances',
     newInstance: 'New instance', instance: 'Instance', nodes: 'Nodes', node: 'Node',
-    storage: 'Storage', backups: 'Backups', images: 'Images', activity: 'Activity', stacks: 'Stacks',
+    storage: 'Storage', backups: 'Backups', restore: 'Restore backup', images: 'Images', activity: 'Activity', stacks: 'Stacks',
     newStack: 'New stack', stack: 'Stack', editStack: 'Edit stack', plan: 'Plan',
     operation: 'Operation', settings: 'Settings',
   },

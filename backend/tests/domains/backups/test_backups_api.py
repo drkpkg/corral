@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from domains.backups import actions, service
+from domains.backups import description, service
 from domains.backups.models import Backup, RecoveryKey, Target
 from domains.operations import runner
 from domains.operations.models import Operation
@@ -13,55 +13,10 @@ from domains.stacks.models import Stack
 from infrastructure.database import db
 from infrastructure.incus.ownership import BACKUP_KEY
 from shared.encryption import decrypt
-from tests.domains.stacks.conftest import ADMIN, MANIFEST, OPERATOR, VIEWER
-from tests.infrastructure.targets import servers
+from tests.domains.backups.conftest import DATA, MARKED, URL, GiB
+from tests.domains.stacks.conftest import ADMIN, OPERATOR, VIEWER
 
 pytestmark = pytest.mark.postgres
-MARKED = MANIFEST.replace("pgdata: {size: 2GiB}", "pgdata: {size: 2GiB, backup: true}")
-DATA = os.urandom(200_000)
-URL = "/api/v1/stacks/shop/backups"
-GiB = 2**30
-
-
-@pytest.fixture
-def server(tmp_path):
-    root = tmp_path / "root"
-    root.mkdir()
-    running = servers.Ftp(root)
-    running.root = root
-    yield running
-    running.stop()
-
-
-@pytest.fixture
-def target(api, server):
-    def target(name="nas", encrypted=True, key=True):
-        made = api.post("/api/v1/backups/targets", headers=ADMIN, json={
-            "name": name, "kind": "ftp", "prefix": name, "encrypted": encrypted,
-            "settings": server.settings()})
-        assert made.status_code == 201, made.text
-        if key:
-            api.post("/api/v1/backups/recovery-key", headers=ADMIN)
-    return target
-
-
-@pytest.fixture
-def shop(put, plan, apply, sim):
-    """The stack, applied, with something in its volume. Returns the volume."""
-    assert put(MARKED).status_code in (200, 201)
-    apply(plan()["id"])
-    (volume,) = sim.volumes.values()
-    volume["data"] = DATA
-    return volume
-
-
-@pytest.fixture
-def take(api):
-    def take(expect=202, target="nas"):
-        response = api.post(URL, json={"target": target}, headers=OPERATOR)
-        assert response.status_code == expect, response.text
-        return response.get_json()
-    return take
 
 
 def only(api):
@@ -96,24 +51,28 @@ def test_a_backup_is_stored_read_back_and_leaves_nothing_in_incus(
     with stacks_app.app_context():
         row = db.session.get(Backup, backup["id"])
         key = decrypt(db.session.execute(db.select(RecoveryKey)).scalar_one().key_encrypted)
-        engine = service._repository(db.session.execute(db.select(Target)).scalar_one(),
+        engine = service.repository(db.session.execute(db.select(Target)).scalar_one(),
                                      db.session.get(Stack, row.stack_id), key)
-        with engine, engine.read(row.description, actions.DESCRIPTION, 60) as stream:
+        with engine, engine.read(row.description, description.DESCRIPTION, 60) as stream:
             text = stream.read()
         described = json.loads(text)
         password = service.stacks.secret_values(row.stack_id)["db-password"]
     assert described["manifest"] == MARKED and described["stack"]["name"] == "shop"
     assert password.encode() not in text
-    assert json.loads(actions.secrets_box(key).decrypt(described["secrets"])) == {
+    assert json.loads(description.secrets_box(key).decrypt(described["secrets"])) == {
         "db-password": password}
 
 
 def test_a_second_backup_sends_only_what_changed(api, target, shop, take):
+    """The archive's index names the copy it was exported from, so its first piece is new every
+    time (at most 8 MiB, restic's largest). The rest of an unchanged volume is not sent again."""
+    shop["data"] = os.urandom(32 << 20)
     target()
     take()
     take()
     newest, first = api.get(URL, headers=VIEWER).get_json()["backups"]
-    assert newest["bytes_added"] < first["bytes_added"] / 10
+    assert first["bytes_added"] > 32 << 20
+    assert newest["bytes_added"] < first["bytes_added"] / 3
 
 
 def test_an_archive_cut_by_incus_is_not_a_backup(api, target, shop, take, sim, server):

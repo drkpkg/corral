@@ -6,15 +6,13 @@ A copy is a volume with `user.corral.stack` and `user.corral.backup`: it belongs
 deleting the stack removes it, and a plan never takes it for the stack's own volume.
 """
 
-import json
 from collections.abc import Callable
 from contextlib import closing
 
-from cryptography.fernet import Fernet
-
-from domains.backups import archive
+from domains.backups import archive, description
 from domains.backups.models import Backup
 from domains.backups.port import EngineError
+from domains.backups.rewrite import IDMAP
 from domains.operations.dispatcher import (
     StepContext,
     StepResult,
@@ -30,17 +28,11 @@ from infrastructure.incus import IncusUnreachable, NotFound, Outcome, Owner
 from infrastructure.incus.ownership import BACKUP_KEY, STACK_KEY
 
 SNAPSHOT_PREFIX = "corral-backup-"
-DESCRIPTION = "description.json"
 _CHUNK = 1 << 20
 
 
 def snapshot_name(backup_id: str) -> str:
     return SNAPSHOT_PREFIX + backup_id[:8]
-
-
-def secrets_box(recovery_key: str) -> Fernet:
-    """The recovery key is 32 bytes in base64url without its padding, which Fernet asks for."""
-    return Fernet(recovery_key + "=")
 
 
 def _backup(ctx: StepContext) -> Backup:
@@ -115,7 +107,11 @@ def snapshot_volume(ctx: StepContext) -> StepResult:
 
 def copy_volume(ctx: StepContext) -> StepResult:
     """Copy the snapshot, then drop it. A copy found here is kept only when the operation that
-    made it is known to have succeeded: Incus lists the volume before it is complete."""
+    made it is known to have succeeded: Incus lists the volume before it is complete.
+
+    The copy's id map is recorded with the backup: the archive's files are owned as that map
+    left them, and a restore has to say so to Incus (lab/README.md, "Volume import for a
+    restore")."""
     backup, volume = _backup(ctx), _volume(ctx)
     scope, pool, name = _scope(ctx.incus, volume), volume["pool"], snapshot_name(backup.id)
     owner = Owner(backup.stack_id, backup.revision, backup=backup.id)
@@ -136,6 +132,7 @@ def copy_volume(ctx: StepContext) -> StepResult:
         return unknown(f"{what}: its Incus operation vanished, and a copy says nothing about "
                        f"being complete")
     if settled.status == "succeeded":
+        _update(ctx, idmap=ctx.incus.get_volume(scope, pool, volume["copy"]).config.get(IDMAP))
         try:
             ctx.incus.wait(ctx.incus.delete_volume_snapshot(
                 scope, Owner(backup.stack_id, backup.revision), pool, volume["source"], name),
@@ -173,19 +170,11 @@ def store_description(ctx: StepContext) -> StepResult:
     """Without it the backup does not count, so it goes last."""
     backup = _backup(ctx)
     stack, revision = ctx.extras["described"]()
-    secrets = json.dumps(ctx.extras["secrets"]()).encode()
-    described = {
-        "format": 1, "backup": backup.id, "created_at": backup.created_at.isoformat(),
-        "stack": {"id": stack.id, "name": stack.name, "project": stack.project},
-        "revision": revision.number, "manifest": revision.manifest,
-        "secrets": secrets_box(ctx.extras["recovery_key"]).encrypt(secrets).decode(),
-        "volumes": [{key: v[key] for key in ("name", "size", "stored", "bytes", "sha256")}
-                    for v in backup.volumes],
-    }
-    data = json.dumps(described, indent=1).encode()
+    data = description.build(backup, stack, revision, ctx.extras["secrets"](),
+                             ctx.extras["recovery_key"])
     try:
         with ctx.extras["repository"]() as repository:
-            stored = repository.store(DESCRIPTION, [backup.id, "description"],
+            stored = repository.store(description.DESCRIPTION, [backup.id, "description"],
                                       lambda sink: sink.write(data), ctx.remaining())
     except EngineError as error:
         return failed(f"the description was not stored: {error}")
@@ -223,19 +212,13 @@ def read_volume(ctx: StepContext) -> StepResult:
 def read_description(ctx: StepContext) -> StepResult:
     backup = _backup(ctx)
     try:
-        with ctx.extras["repository"]() as repository, repository.read(
-                backup.description, DESCRIPTION, ctx.remaining()) as stream:
-            described = json.loads(stream.read())
-        secrets_box(ctx.extras["recovery_key"]).decrypt(described["secrets"])
-        same = described["backup"] == backup.id and [
-            (v["name"], v["stored"], v["sha256"]) for v in described["volumes"]] == [
-            (v["name"], v["stored"], v["sha256"]) for v in backup.volumes]
+        with ctx.extras["repository"]() as repository:
+            description.read(repository, backup, ctx.extras["recovery_key"], ctx.remaining())
     except EngineError as error:
         return failed(f"the description: {error}")
-    except Exception as error:      # noqa: BLE001 - whatever is wrong with it, it is not usable
-        return failed(f"the description is not usable ({type(error).__name__})")
-    return succeeded("the description is whole") if same else failed(
-        "the description is of another backup")
+    except description.Unusable as error:
+        return failed(str(error))
+    return succeeded("the description is whole")
 
 
 _HOURS = 3600

@@ -128,8 +128,8 @@ not a picture.
 ## Copias
 
 `/backups` manages backup targets and lists every stack's backups under them (ADR 0020). A stack's
-page lists its own and takes one by hand; an ingress stack has no section. Restoring from the panel
-does not exist yet, and the list says so.
+page lists its own backups, takes one by hand and lists its restores; an ingress stack has neither
+section.
 
 - Both pages use one list (`features/backups/backup-list.component.ts`): date, target, status, size
   (the volumes' archives), sent (what was new after deduplication), who and the operation, with the
@@ -143,6 +143,63 @@ does not exist yet, and the list says so.
 - An operator checks a stored or readable backup, which reads it back whole. The list is read every
   1.5 s while a backup runs, and while a check's operation is open. A backup does not say that it is
   being checked, so a reload of the page loses the button's "Comprobando…".
+- An operator restores a stored or readable backup from "Restaurar…" on its row, which opens
+  `/backups/<id>/restore`. The list does not carry the reason a backup cannot be restored, so
+  every such row has the link and the page says whether the backup can be restored.
+
+Restoring (ADR 0020, "Restore"):
+
+- When the API gives a `refusal`, or the backup is not `restorable`, the page shows "Esta copia no
+  se puede restaurar." with the reason as sent, and no form. A backup taken before restores
+  existed is in that case, and so is any backup while corral has no recovery key.
+- The form (`features/backups/restore.page.ts`) only makes a plan. It asks for the target stack,
+  with the backup's own stack first and marked as the same, and then shows one row per volume of
+  the backup with a select of the target's volumes. No stack and no volume is chosen beforehand.
+  "Asignar por nombre" fills the rows that are not set and whose name the target has, when that
+  volume is large enough and no other row took it. A target volume smaller than the backup's is
+  disabled and says by how much. Planning needs every row set to a different volume, so a stack
+  that declares fewer volumes than the backup has gets a warning that says so. The rules are in
+  `restore-map.ts`, and the server checks them again.
+- The form says which revision the target's volumes come from. A stack with an open operation gets
+  a warning and a link to it. A stack with an unfinished restore cannot be planned on, and the form
+  links to its page. A refusal is shown in the form as the API sent it, with its `problems`, and
+  what was chosen stays.
+- A plan is refused when nobody can read the free space where Incus writes the archives before it
+  extracts them (ADR 0020, "As built: step 3"). The form reads that from the refusal's `spool`
+  field, because the sentences are the API's to word (ADR 0019). It shows a warning with a
+  checkbox, "Planificar sin conocer ese espacio", and with the box ticked the next request
+  carries `accept_unknown_spool`. Choosing another stack clears the box. When that was the
+  refusal's only problem, the warning stands in for it. The plan page says where the archives are
+  written, how much the largest needs and what is free there, or that the plan was asked for
+  without that figure.
+- The plan page draws the kinds `restore` and `restore-clear` with
+  `features/plans/restore-plan.component.ts`: the backup, each volume (the stack's volume, whether
+  it is replaced or created, its name in Incus, its size, the name the current one is kept under),
+  the secrets by name with what happens to each, the services with whether they stop, what it
+  reserves, and the notes. The actions are under two headings, "Con el stack en marcha" for the
+  import and "Con los servicios detenidos" for the rest; when no service stops the second one is
+  "Después de importar". A plan that continues a restore says which one.
+- Applying either kind asks first. The dialog names the volumes that are replaced and says that
+  the current data is kept, names the secrets that take the backup's value and lose their own, and
+  names the services that stop. For `restore-clear` it names the volumes and says that the delete
+  cannot be undone. It asks for the stack's name. A refused apply is shown inside the dialog, and
+  on the page once the dialog is closed. A stale plan says where it is made again: from the
+  backup for a new restore, from the stack's page for one that continues and for a delete.
+- A restore is two operations. The operation page follows the import and goes on to the next
+  operation when the import completes while the page is open. An operation that had ended when it
+  was opened stays on screen with a link to the next one. One that failed or ended unknown says
+  that the restore is continued from the stack's page.
+- The stack's page lists its restores (`features/stacks/stack-restores.component.ts`), newest
+  first: date, backup, who, operation and status. Under each are the volumes it left in Incus with
+  their declared size and what they use: the previous volume, kept, and any volume that was
+  imported and not put in place. "Continuar" makes the plan that continues a restore and "Borrar…"
+  the plan that deletes its volumes; each opens its plan, and a refusal shows at that restore.
+  Volumes that carry a restore's keys and have no record are listed under that restore's id.
+- When Incus cannot be read the section says so with the reason, and a volume it could not see
+  shows "Sin datos", never "ya no está en Incus". A stack with no restore and no such volume has
+  no section. The list is read every 1.5 s while a restore runs.
+- A stack is Restaurando… while an operation of a restore is open. A restore is En curso,
+  Completada, Fallida or Desconocida.
 
 - Each target is one row with its name, type, where it points, whether its backups are encrypted,
   and the last check with its time or its error. A connection that is not encrypted, and a target

@@ -293,3 +293,165 @@ def test_a_volume_is_snapshotted_copied_and_exported_whole_on_every_member(incus
             if incus.find_volume(scope, POOL, copy) is not None:
                 incus.delete_volume(scope, copier, POOL, copy)
             incus.delete_volume(scope, owner, POOL, name)
+
+
+def test_a_restores_volume_is_imported_cut_renamed_and_retagged_on_every_member(incus, stack):
+    """What a restore does (ADR 0020, "As built: step 3"): a volume from the archive of an
+    export, under the restore's keys; an upload whose body stops; the two renames; the retag."""
+    from domains.backups import archive, rewrite
+    from infrastructure.incus import PreconditionFailed
+    from infrastructure.incus.ownership import PREFIX, REPLACED_KEY, RESTORE_KEY
+    current = Owner(stack=stack, revision=1, volume="data")
+    copier = Owner(stack=stack, revision=1, backup="lab")
+    arriving = Owner(stack=stack, revision=2, restore="lab-r", role="data")
+    aside = Owner(stack=stack, revision=1, replaced="lab-r", role="data")
+    for member in incus.members():
+        scope = incus.scope("default", target=member["server_name"])
+        name, copy, incoming, kept = (_name(p) for p in ("lab-vol", "lab-copy", "lab-in",
+                                                       "lab-kept"))
+        # A member's own server keys, where `storage.backups_volume` would be, are that member's.
+        own = incus.server_config(incus.member_scope(member["server_name"]))
+        assert own["cluster.https_address"] in member["url"]
+        incus.create_volume(scope, current, POOL, name, size="64MiB")
+        try:
+            assert incus.wait(incus.snapshot_volume(scope, current, POOL, name, "s1"),
+                              60).outcome is Outcome.SUCCESS
+            assert incus.wait(incus.copy_volume_snapshot(scope, copier, POOL, name, "s1", copy),
+                              120).outcome is Outcome.SUCCESS
+            chunks = list(incus.export_volume(scope, copier, POOL, copy))
+            incus.delete_volume(scope, copier, POOL, copy)
+            assert incus.wait(incus.delete_volume_snapshot(scope, current, POOL, name, "s1"),
+                              60).outcome is Outcome.SUCCESS
+            expected = archive.copy(iter(chunks))
+
+            def body(keys, chunks=chunks, incoming=incoming, expected=expected):
+                return rewrite.stream(iter(chunks), lambda text: rewrite.index(
+                    text, name=incoming, keys=keys, size="32MiB", idmap=None), expected)
+
+            def stops(keys, body=body):
+                """All of the archive but its end, as when the backup's tool fails late."""
+                pieces = list(body(keys))
+                yield from pieces[:-1]
+                raise archive.BrokenArchive("cut on purpose")
+
+            # A body that stops closes the connection, and Incus makes nothing of it.
+            with pytest.raises(archive.BrokenArchive):
+                incus.import_volume(scope, arriving, POOL, incoming, stops)
+            time.sleep(2)
+            assert incus.find_volume(scope, POOL, incoming) is None
+
+            operation = incus.import_volume(scope, arriving, POOL, incoming, body)
+            assert operation.description == "Restoring custom volume backup"
+            assert incus.wait(operation, 120).outcome is Outcome.SUCCESS
+            assert incus.find_volume_import(scope, POOL, incoming) is None      # it has ended
+            made = incus.get_volume(scope, POOL, incoming).config
+            assert {k: v for k, v in made.items() if k.startswith(PREFIX)} == arriving.keys()
+            assert made["size"] == "32MiB"          # the index's, not the source's
+            with pytest.raises(OwnershipError):     # nothing is imported over a name in use
+                incus.import_volume(scope, arriving, POOL, name, body)
+
+            # The swap: the current volume aside, the imported one under its name.
+            incus.rename_volume(scope, current, POOL, name, kept)
+            incus.rename_volume(scope, arriving, POOL, incoming, name)
+            assert incus.find_volume(scope, POOL, incoming) is None
+            with pytest.raises(OwnershipError):     # exact: the kept name still holds `current`
+                incus.retag_volume(scope, arriving, POOL, kept, aside)
+            incus.retag_volume(scope, current, POOL, kept, aside)
+            incus.retag_volume(scope, arriving, POOL, name, current)
+            kept_config = incus.get_volume(scope, POOL, kept).config
+            assert kept_config[REPLACED_KEY] == "lab-r" and "user.corral.volume" not in kept_config
+            assert kept_config["size"] == "64MiB"   # what is not corral's goes back as read
+            placed = incus.get_volume(scope, POOL, name).config
+            assert placed["user.corral.volume"] == "data" and RESTORE_KEY not in placed
+
+            # A write with the ETag of an older read is refused (what makes a retag atomic).
+            path = incus._volume_path(POOL, name)
+            with pytest.raises(PreconditionFailed):
+                incus._call("PUT", path, scope=scope, headers={"If-Match": "stale"},
+                            json={"config": dict(placed), "description": ""})
+        finally:
+            for volume, owners in ((copy, [copier]), (incoming, [arriving]),
+                                   (kept, [aside, current]), (name, [current, arriving])):
+                found = incus.find_volume(scope, POOL, volume)
+                for owner in owners if found is not None else []:
+                    try:
+                        incus.delete_volume(scope, owner, POOL, volume)
+                        break
+                    except OwnershipError:
+                        continue
+
+
+BIG = 700 << 20     # Incus extracts this much for over a second on the lab's members
+
+
+def test_a_running_import_is_found_by_its_volume_and_holds_a_delete_until_it_ends(incus, stack):
+    """An import that no step recorded (ADR 0020, "As built: step 3"). While Incus extracts it,
+    its operation is found by the volume it names, on that member alone. A delete sent meanwhile
+    removes the volume once Incus has unpacked it, and the import still ends well: so an import
+    that ended well is believed only after its volume is read. The operation can stay listed
+    for a moment after the delete was answered (2 of 32 on the lab), so that order is not
+    asserted."""
+    import tarfile
+
+    from domains.backups import archive, rewrite
+    current = Owner(stack=stack, revision=1, volume="data")
+    copier = Owner(stack=stack, revision=1, backup="lab")
+    arriving = Owner(stack=stack, revision=1, restore="lab-r", role="data")
+    members = [member["server_name"] for member in incus.members()]
+    late = f"the import ended before it was looked for: BIG ({BIG} bytes) is too small here"
+    for member in members:
+        scope = incus.scope("default", target=member)
+        name, copy, first, second = (_name(p) for p in ("lab-vol", "lab-copy", "lab-in", "lab-in"))
+        incus.create_volume(scope, current, POOL, name, size="64MiB")
+        try:
+            assert incus.wait(incus.snapshot_volume(scope, current, POOL, name, "s1"),
+                              60).outcome is Outcome.SUCCESS
+            assert incus.wait(incus.copy_volume_snapshot(scope, copier, POOL, name, "s1", copy),
+                              120).outcome is Outcome.SUCCESS
+            small = b"".join(incus.export_volume(scope, copier, POOL, copy))
+            incus.delete_volume(scope, copier, POOL, copy)
+            assert incus.wait(incus.delete_volume_snapshot(scope, current, POOL, name, "s1"),
+                              60).outcome is Outcome.SUCCESS
+            # The same archive with one large file before its end.
+            entry = tarfile.TarInfo(f"{archive.VOLUME}/big")
+            entry.size = BIG
+            header, block = entry.tobuf(tarfile.USTAR_FORMAT), bytes(1 << 20)
+
+            def chunks(small=small, header=header, block=block):
+                yield small[:-1024]
+                yield header
+                for _ in range(BIG >> 20):
+                    yield block
+                yield bytes(1024)
+            expected = archive.copy(chunks())
+
+            def body(incoming, chunks=chunks, expected=expected):
+                return lambda keys: rewrite.stream(chunks(), lambda text: rewrite.index(
+                    text, name=incoming, keys=keys, size="1GiB", idmap=None), expected)
+
+            assert incus.find_volume_import(scope, POOL, first) is None
+            operation = incus.import_volume(scope, arriving, POOL, first, body(first))
+            found = incus.find_volume_import(scope, POOL, first)
+            other = incus.find_volume_import(scope, POOL, first + "x")
+            elsewhere = [incus.find_volume_import(incus.scope("default", target=m), POOL, first)
+                         for m in members if m != member]
+            assert incus.wait(operation, 300).outcome is Outcome.SUCCESS
+            assert found is not None and found.id == operation.id, late
+            assert f"/1.0/storage-pools/{POOL}/volumes/custom/{first}" in {
+                path.partition("?")[0] for path in found.resources["storage_volumes"]}
+            assert other is None and elsewhere == [None] * (len(members) - 1)
+            assert incus.find_volume_import(scope, POOL, first) is None
+            incus.delete_volume(scope, arriving, POOL, first)
+
+            operation = incus.import_volume(scope, arriving, POOL, second, body(second))
+            running = incus.find_volume_import(scope, POOL, second)
+            incus.delete_volume(scope, arriving, POOL, second)
+            assert running is not None, late
+            assert incus.wait(operation, 60).outcome is Outcome.SUCCESS
+            assert incus.find_volume(scope, POOL, second) is None
+            assert incus.find_volume_import(scope, POOL, second) is None
+        finally:
+            for volume, owner in ((copy, copier), (first, arriving), (second, arriving),
+                                  (name, current)):
+                if incus.find_volume(scope, POOL, volume) is not None:
+                    incus.delete_volume(scope, owner, POOL, volume)

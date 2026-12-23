@@ -210,15 +210,13 @@ lists FTP among its backends.
 1. Targets: the interface, the three adapters, their contract suite, the recovery key and the panel
    page. Built on 2026-12-23.
 2. The engine and backup by hand, up to `readable`. Built on 2026-12-23 ("As built: step 2").
-3. Restore into the same stack and into another.
+3. Restore into the same stack and into another. Built on 2026-12-23 ("As built: step 3").
 4. Schedule and retention.
 5. Verification by restore, then the backup before a delete.
 
 A manifest with `backups` is accepted from step 4. `verify.restore` is refused until step 5.
 
-To measure before the step that needs it: an import on another member through corral's own
-address and a rename on a `dir` pool (3), and an ACL that isolates the copy while its probes still
-work (5).
+To measure before step 5: an ACL that isolates the copy while its probes still work.
 
 ## As built: step 2
 
@@ -252,3 +250,105 @@ work (5).
 - The Incus extensions these calls need are in the required list: `custom_volume_backup`,
   `direct_backup`, `backup_compression_algorithm`, `storage_api_volume_snapshots` and
   `storage_api_local_volume_handling`.
+
+## As built: step 3
+
+- A restore is a plan of kind `restore`. Applying it opens `restore-import` on the `long` queue
+  and, in the transaction that completes it, `restore` on `operations`, which does the swap. Both
+  hold the stack, whose status is `restoring` meanwhile. A plan with nothing left to import opens
+  `restore` alone.
+- A long worker that dies after `restore-import` completed and before it queued `restore` leaves
+  it pending, and the other worker has no reason to start again. So a worker that starts also
+  queues a pending operation of a restore when the operation before it completed on one of its
+  own queues.
+- A restore's id is the id of its first plan. A stack's volumes are told apart by their keys. The
+  one in use has `user.corral.volume`. One being imported has `user.corral.restore` and
+  `user.corral.role` and is named `corral-restore-<first 8 of the id>-<n>`. A replaced one has
+  `user.corral.replaced` and `user.corral.role` and is named
+  `corral-replaced-<first 8 of the id>-<n>`.
+- The import is one request to the member's own address. Its body is the archive as restic gives
+  it, with `backup/index.yaml` rewritten on the way: the volume's name, corral's keys, its size
+  and its id map. The rest of the archive goes as it was stored. corral rewrites the index only
+  when the archive's first block is a plain ustar header with that name, which is what Incus
+  writes (lab, 2026-12-23). Python's tar reader and Go's read pax records and older headers
+  differently, so any other first block is refused. An index with a key written twice, or with a
+  key that is not a plain name, is refused too.
+- Incus takes the end of the request for the end of the archive, and unpacks one cut at a file
+  boundary as if it were whole (lab, 2026-12-23). So the archive's last two blocks are sent only
+  after the bytes read matched the count and the hash recorded when the volume was stored, and
+  restic ended well. Otherwise the connection is closed with the request unfinished, and Incus
+  makes no volume.
+- An imported volume gets its files' owners from `volatile.idmap.last` in the index. The copy a
+  backup makes keeps its source's, and the backup records it for each volume. A backup taken
+  before this has none recorded and is not restored: take another.
+- A volume counts as imported once its Incus operation is known to have succeeded and the volume
+  is read back. Incus holds a delete that arrives during an import until the volume is extracted,
+  then deletes it, and the import still ends in success (lab, 2026-12-23). A failed import leaves
+  no volume. A volume whose operation is gone is deleted and imported again, as step 2 does for
+  copies. While the operation still runs, the step ends unknown and deletes nothing.
+- An import that Incus accepted may have no record, when the worker died before it wrote one. Its
+  operation names the volume and the member and cannot be cancelled (lab, 2026-12-23). So before a
+  step deletes a volume nobody vouches for, it looks for a running import of that volume, records
+  it and waits for it. When that import fails, the step reads the volume again before it deletes
+  one, because a failed import takes its volume with it. After a restart of `incusd` there is no
+  operation and a partial volume, and the delete is right.
+- The swap renames the current volume aside and the imported one into its name, and changes the
+  keys of the one it kept. The imported volume becomes the stack's in a step of its own,
+  `mark-placed`, after the devices name it and the secrets are set. A cut can fall after any of
+  the four writes, so each step reads the three names and does what is missing. Any other state
+  fails the step before it writes.
+- `mark-placed` records the volume as in place. After that no step or plan of the restore reads
+  the three names again, so a restore that failed at a probe is continued even when the volume it
+  kept has been deleted.
+- A change of keys is a `PUT` with `If-Match` on the read that checked them, and is read back. A
+  rename and a change of keys refuse a volume with any role other than the one the step expects.
+- A disk device is changed only on a stopped instance, and only to a volume that is there: a change
+  Incus refused on a running instance took the mount away from it (lab, 2026-12-23). A stopped
+  instance's device follows a rename, so `point-devices` mostly finds nothing to do.
+- A restore that failed or ended unknown is continued with a new plan. It imports what is missing,
+  lists every step of the swap, starts the services the earlier operation stopped and probes them.
+  It reads the backup again only when a volume is still to import or a secret still to set, so a
+  cut swap is finished with the target down. A secret counts as set while its record says that
+  this restore set it. The plan is refused when the stack's volumes are no longer the ones the
+  restore maps, and when it would have to read a backup whose record is gone. Only a stack's
+  latest restore is continued: an older one would put its backup over what the later one put in
+  place.
+- A restore stops a service and may fail before it starts it again. Any later restore plan of
+  that stack, new or continued, starts and probes every service that a restore stopped and that
+  no operation has started since.
+- A failed import puts the stack back to the status it had when that plan was applied.
+- While a volume carries a restore's keys, an apply plan of that stack is refused. The imported
+  volume carries them until `mark-placed`, so a swap that stopped at a device or at a secret holds
+  the stack until it is continued. Replaced volumes are no part of what a plan observes.
+- What a restore left or kept is deleted by a plan of kind `restore-clear`. It is refused once the
+  swap began and did not finish, and while an instance mounts a volume it would delete. It is
+  refused while Incus still imports one of them, and its step looks again before it deletes. A
+  volume that was imported and never renamed is not a swap that began. The plan is also refused
+  while the stack's latest restore still has a kept volume and has not recorded every volume as
+  in place, because the answer to its last write may have been lost. An older restore is never
+  continued, so what it kept is not held for it.
+- A stack's delete plan deletes its restores' volumes with the rest. Incus holds the delete of
+  one it is still importing until the extraction ends, as measured above.
+- A description is used only when it names the backup and the stack that the backup's record
+  names. The operation reads it first, for the secrets that an error must not show. When that
+  read fails, the operation reads nothing else of the backup.
+- A stack corral runs for itself, such as a member's ingress, is not restored into.
+- Into the stack the backup came from, the secrets stay and the plan notes the ones that differ.
+  Into another stack, the secrets it declares under the same names are set from the backup,
+  generated ones included. That plan is refused when the stack has instances, because they were
+  made with the current values.
+- The plan books each volume's declared size on its pool, and notes an archive that is larger
+  than the volume it goes to.
+- Incus first writes the whole archive to the target member's backups directory. Where the member
+  has `storage.backups_volume`, the plan books the largest archive against that volume's quota
+  less what it uses, and is refused when it does not fit. Where it has none, the directory is on
+  the member's own disk, and Incus's API does not give the free space there. A backups volume with
+  no quota, or whose use is not measured, is unknown in the same way. The plan is then refused
+  unless the request carries `accept_unknown_spool: true`, and a plan made so says it in `spool`.
+  The refusal carries `spool` too, and the panel offers the acceptance as a checkbox when the
+  free space in it is null. A plan that continues a restore holds what an earlier plan of that
+  restore was allowed.
+- When the target does not answer as a plan is applied, the apply answers 503 and the plan stays
+  `ready`.
+- The required extensions gain `backup_override_name` and `storage_api_volume_rename`.
+- Not built: swapping a replaced volume back.

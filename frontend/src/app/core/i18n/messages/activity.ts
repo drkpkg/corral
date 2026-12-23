@@ -23,6 +23,8 @@ export const es = {
   operationKinds: {
     apply: 'Aplicación de stack', delete: 'Borrado de stack', backup: 'Copia de stack',
     'backup-store': 'Envío de copia', 'backup-check': 'Comprobación de copia',
+    'restore-import': 'Importación de copia', restore: 'Restauración de stack',
+    'restore-clear': 'Borrado de volúmenes de una restauración',
   } satisfies Record<OperationKind, string>,
   terminalClosed: 'Terminal cerrada en',
   terminalOpened: 'Terminal abierta en',
@@ -94,6 +96,8 @@ export const en: typeof es = {
   operationKinds: {
     apply: 'Stack apply', delete: 'Stack delete', backup: 'Stack backup',
     'backup-store': 'Backup upload', 'backup-check': 'Backup check',
+    'restore-import': 'Backup import', restore: 'Stack restore',
+    'restore-clear': 'Delete of restore volumes',
   },
   terminalClosed: 'Terminal closed on',
   terminalOpened: 'Terminal opened on',

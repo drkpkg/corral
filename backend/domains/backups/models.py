@@ -65,3 +65,30 @@ class Backup(db.Model):
     created_by = db.Column(db.String(255), nullable=False)
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=_now)
     finished_at = db.Column(db.DateTime(timezone=True))
+
+
+class Restore(db.Model):
+    """One restore of a backup into a stack (ADR 0020, "As built: step 3"). Its id is the id of
+    the plan that started it, and names its volumes in Incus (`user.corral.restore`,
+    `user.corral.replaced`). A restore that did not finish is continued under the same id."""
+
+    __tablename__ = "backup_restore"
+
+    id = db.Column(db.String(36), primary_key=True)
+    stack_id = db.Column(db.String(36), db.ForeignKey("stack.id"), nullable=False, index=True)
+    backup_id = db.Column(db.String(36), db.ForeignKey("backup.id", ondelete="SET NULL"))
+    plan_id = db.Column(db.String(36), db.ForeignKey("plan.id"), nullable=False)   # the last one
+    revision = db.Column(db.Integer, nullable=False)
+    # running | completed | failed | unknown
+    status = db.Column(db.String(16), nullable=False, default="running")
+    status_before = db.Column(db.String(16), nullable=False)    # the stack's, when it began
+    # The stack's when the restore's latest plan was applied: what a failed import puts back.
+    status_at_apply = db.Column(db.String(16), nullable=False)
+    # The plan's volumes, each with its project, member and id map, and with `imported` and
+    # `placed` as the steps get there.
+    volumes = db.Column(db.JSON, nullable=False)
+    secrets = db.Column(db.JSON, nullable=False)                # the names it sets, no value
+    error = db.Column(db.Text)                                  # redacted
+    created_by = db.Column(db.String(255), nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=_now)
+    finished_at = db.Column(db.DateTime(timezone=True))

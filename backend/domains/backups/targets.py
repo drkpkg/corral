@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy.dialects.postgresql import insert
 
-from domains.backups.models import Backup, RecoveryKey, Target
+from domains.backups.models import Backup, RecoveryKey, Restore, Target
 from domains.backups.port import BackupTarget, Field, MissingFile, TargetError, clean_path
 from domains.operations.models import OPEN, Operation
 from infrastructure import targets as kinds
@@ -204,6 +204,13 @@ def delete(name: str) -> None:
     busy = db.session.execute(db.select(Operation.id).join(
         Backup, Backup.id == Operation.backup_id).filter(
         Backup.target_id == target.id, Operation.status.in_(OPEN)).limit(1)).scalar_one_or_none()
+    if busy is None:
+        # A restore reads one of its backups, and its operations name the restore.
+        busy = db.session.execute(
+            db.select(Operation.id).join(Restore, Restore.id == Operation.restore_id)
+            .join(Backup, Backup.id == Restore.backup_id).filter(
+                Backup.target_id == target.id, Operation.status.in_(OPEN))
+            .limit(1)).scalar_one_or_none()
     if busy is not None:
         raise ProblemDetailError(409, "The target is in use",
                                  f"Operation {busy} is using it. Wait until it ends.",

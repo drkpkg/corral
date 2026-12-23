@@ -46,8 +46,11 @@ Built so far:
 - backup targets (ADR 0020, step 1): S3, FTPS and FTP behind `BackupTarget`, tested before they are
   stored, with the recovery key and the Copias page.
 - backups by hand (ADR 0020, step 2): restic behind `BackupEngine`, a stack's marked volumes
-  frozen, sent and read back, run by `corral-worker-long` on the `long` queue. Restore, schedule
-  and retention are not built.
+  frozen, sent and read back, run by `corral-worker-long` on the `long` queue.
+- restore (ADR 0020, step 3): a backup into the same stack or into another, as a plan with a
+  volume map. The volumes are imported while the stack runs and swapped with its services
+  stopped. The replaced ones are kept until a plan deletes them. Schedule and retention are not
+  built.
 
 The measurements are in `lab/README.md`. The order of the remaining work for the first install is
 the "First install" section of PLAN.md.
@@ -73,6 +76,14 @@ tests start throwaway realms.
   it reads the volume (ADR 0020). `domains/backups/archive.py` is the check.
 - **A backup's copies carry `user.corral.backup`**, and its steps reach a volume only through an
   owner that names the backup. A plan does not count them as the stack's volumes.
+- **An archive sent to Incus ends only when corral has checked it.** Incus extracts a body cut at
+  a file boundary as if it were whole (ADR 0020). `domains/backups/rewrite.py` holds the
+  archive's last blocks until the bytes read are the ones the backup stored.
+- **A restore's volumes carry `user.corral.restore` or `user.corral.replaced`**, and its steps
+  reach one only through an owner that names the restore. An apply plan is refused while a volume
+  carries the first, and counts neither as the stack's.
+- **Nothing is deleted under a running import**, and an import that ended well counts only once
+  its volume is read (ADR 0020).
 - **Every destructive Incus call re-reads the object's `user.corral.*` keys** and refuses when
   they do not name the stack being operated on (ADR 0009).
 - **Names are derived, never typed**, and a new stack's whole derived name set is checked

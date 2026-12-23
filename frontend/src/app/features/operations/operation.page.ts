@@ -3,11 +3,13 @@ import {
   Component,
   DestroyRef,
   computed,
+  effect,
   inject,
   input,
   signal,
+  untracked,
 } from '@angular/core';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 
 import { apiErrorMessage } from '../../core/api-error';
 import { Operation } from '../../core/api-types';
@@ -16,13 +18,15 @@ import { AuthService } from '../../core/auth.service';
 import { t } from '../../core/i18n';
 import { formatDuration, formatWhen } from '../../shared/format';
 import { CORRAL_UI } from '../../shared/ui';
+import { continuedFromStack, moveOnTo } from './follow';
 
 const OPEN = new Set(['pending', 'running']);
 const POLL_MS = 1500;
 
 /**
  * An operation and its steps, followed until it settles. Until live progress over Socket.IO
- * (PLAN 5.1), it asks every 1.5 s, as the CLI does.
+ * (PLAN 5.1), it asks every 1.5 s, as the CLI does. A restore is two operations: when the one it
+ * followed completes, the page goes on to the next (ADR 0020).
  */
 @Component({
   selector: 'corral-operation',
@@ -88,9 +92,15 @@ const POLL_MS = 1500;
         </corral-alert>
       }
       @if (op.status === 'unknown') {
-        <p class="mb-4 text-small text-ink-soft">
-          {{ op.plan ? t().operations.unknownExplained : t().operations.unknownBackup }}
-        </p>
+        <p class="mb-4 text-small text-ink-soft">{{ unknownText(op) }}</p>
+      } @else if (op.status === 'failed' && continuedFromStack(op)) {
+        <p class="mb-4 text-small text-ink-soft">{{ t().operations.restoreNotFinished }}</p>
+      }
+      @if (op.next != null) {
+        <corral-alert tone="info" class="mb-4">
+          <span>{{ t().operations.nextOperation(op.next) }}</span>
+          <a corralButton size="sm" class="ml-auto" [routerLink]="['/operations', op.next]">{{ t().operations.goToNext(op.next) }}</a>
+        </corral-alert>
       }
       @if (open() && auth.can('operator')) {
         <div class="flex flex-wrap items-center gap-2">
@@ -110,7 +120,9 @@ const POLL_MS = 1500;
 })
 export class OperationPage {
   private readonly api = inject(ApiService);
+  private readonly router = inject(Router);
   protected readonly auth = inject(AuthService);
+  protected readonly continuedFromStack = continuedFromStack;
 
   readonly id = input.required<string>();
   protected readonly operation = signal<Operation | null>(null);
@@ -135,16 +147,29 @@ export class OperationPage {
     () => this.operation()?.steps?.find((s) => s.status === 'running')?.summary.trim() ?? '',
   );
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private round = 0;
+  /** This page saw the operation open, so it is following it. */
+  private sawOpen = false;
 
   constructor() {
     inject(DestroyRef).onDestroy(() => this.stop());
+    // The route keeps this page when it goes on to the next operation, so it follows the id.
+    effect(() => {
+      this.id();
+      untracked(() => this.follow());
+    });
   }
 
-  ngOnInit(): void {
+  private follow(): void {
+    this.stop();
+    this.operation.set(null);
+    this.error.set('');
+    this.sawOpen = false;
     void this.poll();
   }
 
   private stop(): void {
+    this.round++;
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -152,14 +177,29 @@ export class OperationPage {
   }
 
   private async poll(): Promise<void> {
+    const round = this.round;
     try {
-      this.operation.set(await this.api.operation(Number(this.id())));
+      const operation = await this.api.operation(Number(this.id()));
+      if (round !== this.round) {
+        return;
+      }
+      this.operation.set(operation);
       this.error.set('');
     } catch (error) {
+      if (round !== this.round) {
+        return;
+      }
       this.error.set(apiErrorMessage(error, t().operations.readFailed));
     }
-    if (this.open() || !this.operation()) {
+    const operation = this.operation();
+    if (this.open() || !operation) {
+      this.sawOpen ||= this.open();
       this.timer = setTimeout(() => void this.poll(), POLL_MS);
+      return;
+    }
+    const next = moveOnTo(operation, this.sawOpen);
+    if (next !== null) {
+      await this.router.navigate(['/operations', next]);
     }
   }
 
@@ -175,6 +215,13 @@ export class OperationPage {
     } finally {
       this.busy.set(false);
     }
+  }
+
+  protected unknownText(operation: Operation): string {
+    if (continuedFromStack(operation)) {
+      return t().operations.unknownRestore;
+    }
+    return operation.plan || operation.restore ? t().operations.unknownExplained : t().operations.unknownBackup;
   }
 
   protected when(iso: string | null): string {

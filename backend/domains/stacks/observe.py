@@ -37,6 +37,9 @@ def describe(kind: str, obj: dict) -> dict:
         "stack": config.get(STACK_KEY), "service": _key(config, "service"),
         "volume": _key(config, "volume"), "slot": _key(config, "slot"),
         "revision": _key(config, "revision"), "status": obj.get("status"),
+        # A restore's volumes (ADR 0020): imported and not in place yet, or replaced and kept.
+        "restore": _key(config, "restore"), "replaced": _key(config, "replaced"),
+        "role": _key(config, "role"),
         "size": config.get("size") if kind == names.VOLUME else None,
         "ipv4": pinned_address(obj) if kind == names.INSTANCE else None,
     }
@@ -63,6 +66,8 @@ def observe(incus, stack_id: str, derived: set[tuple[str, str]],
             described = describe(kind, obj)
             if described["stack"] == stack_id and _key(obj.get("config"), "backup"):
                 continue            # a backup's own copy, being sent while this plan is made
+            if described["stack"] == stack_id and described["replaced"]:
+                continue            # what a restore replaced and kept: no plan's business
             if described["stack"] == stack_id:
                 owned.append(described)
             elif (kind, described["name"]) in derived:

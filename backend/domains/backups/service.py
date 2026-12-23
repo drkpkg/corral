@@ -40,11 +40,11 @@ def _refuse(title: str, detail: str, status: int = 409) -> ProblemDetailError:
     return ProblemDetailError(status, title, detail)
 
 
-def _recovery_key() -> RecoveryKey | None:
+def recovery_key_row() -> RecoveryKey | None:
     return db.session.execute(db.select(RecoveryKey)).scalar_one_or_none()
 
 
-def _repository(target: Target, stack: Stack, recovery_key: str) -> BackupEngine:
+def repository(target: Target, stack: Stack, recovery_key: str) -> BackupEngine:
     """One repository per stack and target. The name is for people; the id makes it unique."""
     prefix = f"{target.prefix}/{stack.name}-{stack.id[:8]}"
     return Restic(open_target(target.kind, targets.stored_settings(target), prefix),
@@ -105,7 +105,7 @@ def take(stack_name: str, target_name, principal: str) -> dict:
     if not isinstance(target_name, str):
         raise _refuse("Missing fields", "target (the name of a backup target)", 422)
     target = targets.find(target_name)
-    key = _recovery_key()
+    key = recovery_key_row()
     if key is None or key.downloaded_at is None:
         raise _refuse("Recovery key not downloaded", "Without it, these backups could not be read "
                       "if corral's database were lost. An admin downloads it from the backups "
@@ -228,13 +228,13 @@ def _run(operation: Operation) -> str:
     backup = db.session.get(Backup, operation.backup_id)
     stack = db.session.get(Stack, backup.stack_id)
     target = db.session.get(Target, backup.target_id)
-    recovery_key = decrypt(_recovery_key().key_encrypted)
+    recovery_key = decrypt(recovery_key_row().key_encrypted)
     values = stacks.secret_values(stack.id)
     credentials = [str(targets.stored_settings(target).get(name) or "")
                    for name in targets.secret_fields(target.kind)]
     extras = {
         "backup": backup.id, "recovery_key": recovery_key, "secrets": lambda: values,
-        "repository": lambda: _repository(target, stack, recovery_key),
+        "repository": lambda: repository(target, stack, recovery_key),
         "described": lambda: (stack, stacks.revision_of(stack, backup.revision)),
     }
     with incus_for(registered_cluster()) as incus:
@@ -257,12 +257,30 @@ def _sum(backup: Backup, key: str) -> int | None:
     return None if None in values else sum(values)
 
 
+RESTORABLE = ("stored", "readable")
+
+
+def not_restorable(backup: Backup) -> str | None:
+    """Why this backup cannot be restored, or None when it can."""
+    if backup.status not in RESTORABLE or not backup.description:
+        return f"This backup is {backup.status}: only one that was stored whole is restored."
+    if not all(v.get("stored") and v.get("sha256") for v in backup.volumes):
+        return "The record of this backup lacks what was stored of a volume."
+    if not all("idmap" in v for v in backup.volumes):
+        # Imported without the map, its files would be shifted to other owners (lab/README.md).
+        return ("This backup was taken before corral recorded how each volume's files are "
+                "owned, and without that a restored volume would give them to other users. "
+                "Take a new backup.")
+    return None
+
+
 def _describe(backup: Backup, stack: str, target: Target, operation: Operation | None) -> dict:
     return {
         "id": backup.id, "stack": stack, "target": target.name, "encrypted": target.encrypted,
         "status": backup.status, "revision": backup.revision,
-        "volumes": [{"name": v["name"], "bytes": v.get("bytes"), "sha256": v.get("sha256")}
-                    for v in backup.volumes],
+        "restorable": not_restorable(backup) is None,
+        "volumes": [{"name": v["name"], "size": v["size"], "bytes": v.get("bytes"),
+                     "sha256": v.get("sha256")} for v in backup.volumes],
         "bytes_read": _sum(backup, "bytes"), "bytes_added": _sum(backup, "added"),
         "error": backup.error, "check_error": backup.check_error,
         "readable_at": _iso(backup.readable_at), "created_by": backup.created_by,

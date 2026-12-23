@@ -117,7 +117,7 @@ def get_plan(plan_id):
 @api_v1.post("/plans/<plan_id>/apply")
 @require_role("operator")
 def apply_plan(plan_id):
-    operation = service.apply_plan(plan_id, g.principal.name)
+    operation = runner.apply_plan(plan_id, g.principal.name)
     return jsonify(service.describe_operation(operation, steps=True)), 202
 
 

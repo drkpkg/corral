@@ -254,9 +254,10 @@ Next after the fixes of 2026-12-23, ahead of phase 3 (decided 2026-12-23). corra
 manager first, so backups start from what a stack declares.
 
 1. Backups as declared, incremental, with restic: ADR 0020 has the design and the build order.
-   Steps 1 and 2 are built: S3, FTPS and FTP targets, the recovery key, and a backup taken by hand
-   and read back. Next is step 3, restore.
-2. Restore into a stack through an explicit volume map (ADR 0020).
+   Steps 1 to 3 are built: S3, FTPS and FTP targets, the recovery key, a backup taken by hand and
+   read back, and its restore. Next is step 4, schedule and retention.
+2. Restore into a stack through an explicit volume map (ADR 0020). Built on 2026-12-23, into the
+   same stack and into another. Swapping a replaced volume back is not built.
 3. Moving a stack between members (ADR 0008), and member evacuation as a reviewed list of moves.
 4. Templates: parametrised manifests that render into a stack. Odoo becomes one of them.
 

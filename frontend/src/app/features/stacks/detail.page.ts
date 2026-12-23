@@ -10,10 +10,11 @@ import { t } from '../../core/i18n';
 import { formatWhen } from '../../shared/format';
 import { CORRAL_UI, Pages } from '../../shared/ui';
 import { StackBackupsComponent } from '../backups/stack-backups.component';
+import { StackRestoresComponent } from './stack-restores.component';
 
 @Component({
   selector: 'corral-stack-detail',
-  imports: [FormsModule, RouterLink, StackBackupsComponent, ...CORRAL_UI],
+  imports: [FormsModule, RouterLink, StackBackupsComponent, StackRestoresComponent, ...CORRAL_UI],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (stack(); as s) {
@@ -143,6 +144,7 @@ import { StackBackupsComponent } from '../backups/stack-backups.component';
 
       @if (s.role !== 'ingress') {
         <corral-stack-backups class="mt-4" [stack]="s.name" (changed)="load()" />
+        <corral-stack-restores class="mt-4" [stack]="s.name" (changed)="load()" />
       }
     } @else if (error()) {
       <corral-alert tone="danger">{{ error() }}</corral-alert>

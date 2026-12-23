@@ -14,7 +14,8 @@ def _uuid():
     return str(uuid.uuid4())
 
 
-STACK_STATUSES = ("new", "applying", "active", "failed", "unknown", "deleting", "deleted")
+STACK_STATUSES = ("new", "applying", "active", "failed", "unknown", "deleting", "deleted",
+                  "restoring")
 
 
 class Stack(db.Model):
@@ -87,7 +88,7 @@ class Plan(db.Model):
 
     id = db.Column(db.String(36), primary_key=True, default=_uuid)
     stack_id = db.Column(db.String(36), db.ForeignKey("stack.id"), nullable=False)
-    kind = db.Column(db.String(16), nullable=False)           # apply | delete
+    kind = db.Column(db.String(16), nullable=False)           # operations/runner.py APPLIERS
     revision = db.Column(db.Integer)                          # the revision an apply plan is for
     member = db.Column(db.String(63), nullable=False)
     document = db.Column(db.JSON, nullable=False)             # actions, summary, notes; no secret

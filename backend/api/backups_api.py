@@ -1,9 +1,10 @@
-"""/api/v1/backups: backups, the targets they go to, and the recovery key (ADR 0020)."""
+"""/api/v1/backups: backups, the targets they go to, the recovery key and restores (ADR 0020)."""
 
 from flask import g, jsonify, request
 
 from api import api_v1
-from domains.backups import service, targets
+from domains.backups import restore, restore_view, service, targets
+from domains.stacks import service as stacks
 from shared.auth import require_role
 from shared.problem_details import ProblemDetailError
 
@@ -80,3 +81,33 @@ def take_backup(name):
 @require_role("operator")
 def check_backup(backup_id):
     return jsonify(service.check(backup_id, g.principal.name)), 202
+
+
+# -- restores -------------------------------------------------------------------------------------
+# A restore is a plan (ADR 0005): it is read at GET /plans/<id> and applied at POST
+# /plans/<id>/apply, like a stack's.
+
+@api_v1.get("/backups/<backup_id>/restore-options")
+@require_role("viewer")
+def backup_restore_options(backup_id):
+    return jsonify(restore_view.options(backup_id))
+
+
+@api_v1.post("/stacks/<name>/restore-plans")
+@require_role("operator")
+def create_restore_plan(name):
+    plan = restore.make_plan(name, _body(), g.principal.name)
+    return jsonify(stacks.describe_plan(plan)), 201
+
+
+@api_v1.get("/stacks/<name>/restores")
+@require_role("viewer")
+def stack_restores(name):
+    return jsonify(restore_view.of_stack(name))
+
+
+@api_v1.post("/stacks/<name>/restores/<restore_id>/delete-plans")
+@require_role("operator")
+def create_restore_clear_plan(name, restore_id):
+    plan = restore.make_clear_plan(name, restore_id, g.principal.name)
+    return jsonify(stacks.describe_plan(plan)), 201

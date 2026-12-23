@@ -6,8 +6,8 @@
 
 ![Dashboard](docs/screenshots/dashboard.png)
 
-**Status:** pre-release. It runs one LAN cluster. Stack updates, DNS records and backups are not
-built yet ([PLAN.md](PLAN.md)).
+**Status:** pre-release. It runs one LAN cluster. Stack updates, DNS records and scheduled backups
+are not built yet ([PLAN.md](PLAN.md)).
 
 ## What it does
 

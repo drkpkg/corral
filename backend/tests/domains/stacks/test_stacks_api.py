@@ -428,6 +428,33 @@ def test_a_step_refuses_an_object_that_is_not_the_stacks(put, plan, apply, sim, 
 
 # -- delete -----------------------------------------------------------------------------------
 
+def _of_a_restore(sim, name, **keys):
+    (own,) = [v for v in sim.volumes.values() if v["config"].get("user.corral.volume")]
+    sim.volumes[("default", "corral", name)] = {"config": {
+        "user.corral.stack": own["config"]["user.corral.stack"], "user.corral.role": "pgdata",
+        "size": "2GiB", **{f"user.corral.{key}": value for key, value in keys.items()}}}
+
+
+def test_apply_waits_for_a_restore_that_did_not_finish(put, plan, apply, sim):
+    """A volume a restore imported and never put in place is that restore's to finish or to
+    delete (ADR 0020): until then the stack's own volume may not be where a plan expects it."""
+    put()
+    apply(plan()["id"])
+    _of_a_restore(sim, "corral-restore-aaaaaaaa-0", restore="aaaaaaaa-0000")
+    refused = plan(expect=409)
+    assert refused["problems"] == [
+        "restore aaaaaaaa-0000 did not finish: continue it or delete what it left (the stack's "
+        "page), then plan again"]
+
+
+def test_what_a_restore_kept_is_no_plans_business(put, plan, apply, sim):
+    """Kept volumes carry the stack's key and no `user.corral.volume`: no conflict, no work."""
+    put()
+    apply(plan()["id"])
+    _of_a_restore(sim, "corral-replaced-aaaaaaaa-0", replaced="aaaaaaaa-0000")
+    assert plan()["actions"] == []
+
+
 def test_delete_destroys_everything_and_frees_the_name(api, put, plan, apply, sim, stacks_app):
     put()
     apply(plan()["id"])

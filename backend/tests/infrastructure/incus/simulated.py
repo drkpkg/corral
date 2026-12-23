@@ -4,10 +4,26 @@ files, exec and operations, answering in the shapes the lab recorded (fixtures/ 
 lab/README.md). The client's own behaviour is tested against the recorded fixtures (fake.py) and
 the lab (test_lab.py); this is for plans and operations that need many calls to agree.
 
-Knobs: `fail_create` (instance name → error), `hold` (operation descriptions that stay Running,
-so a wait times out), `vanish` (descriptions whose operation is gone when waited on),
+Knobs: `fail_create` (instance name → error), `fail_update` (instance name → error: its PUT's
+operation fails and changes nothing), `hold` (operation descriptions that stay Running, so a
+wait times out), `end_on_wait` (descriptions whose running operation ends well when it is next
+waited for), `vanish` (descriptions whose operation is gone when waited on),
 `exec_returns` (instance name → list of exit codes, the last one repeating), and `exec_rules`
 (a function of instance and command returning (exit code, stderr) or None to fall through).
+
+For a restore (lab/README.md, "Volume import for a restore"): `fail_import` (the import's
+operation fails with that error and leaves nothing; as a dict, volume name → error, only the
+imports of those names fail), `half_import` (the volume is left with half
+its data and the operation is gone, as after `incusd` died while unpacking), `rename_follows`
+(False: a stopped instance's device keeps the old name), `lose_answer` (label → n: the nth
+`rename` or `retag` is done and its answer lost), `after_volume_read` (called once, after the
+next read of a volume: something that changes it behind the reader's back), `no_volume_etag` (a
+volume is read without its ETag) and `ignore_volume_put` (a volume's PUT is answered and not
+applied). Operations are listed by state, as `GET /1.0/operations?recursion=1` does.
+
+`server_config` (member → that member's own server keys, `storage.backups_volume` among them)
+and `volume_used` (volume name → what its state gives as `used`; None: no such key) are for the
+directory Incus spools an import in.
 """
 
 import io
@@ -18,8 +34,25 @@ import tarfile
 import uuid
 
 import httpx
+import yaml
 
 GiB = 2**30
+INDEX = "backup/index.yaml"
+IMPORTING = "Restoring custom volume backup"
+
+
+def index_yaml(name: str, pool: str, driver: str, location: str, config: dict) -> bytes:
+    """`backup/index.yaml` of a volume exported without its snapshots, as Incus 7.8 writes it
+    (tests/domains/backups/fixtures/index.yaml is one recorded in the lab)."""
+    lines = [f"name: {name}", f"backend: {driver}", f"pool: {pool}", "optimized: false",
+             "optimized_header: false", "type: custom", "config:", "  volume:",
+             "    config:" if config else "    config: {}"]
+    lines += [f"      {key}: {yaml.safe_dump(value, width=10**6).splitlines()[0]}"
+              for key, value in sorted(config.items())]
+    lines += ['    description: ""', f"    name: {name}", "    type: custom", "    used_by: []",
+              f"    location: {location}", "    content_type: filesystem", "    project: default",
+              "    created_at: 2026-12-23T06:16:47.138610354Z"]
+    return "\n".join(lines).encode() + b"\n"
 
 
 # A trimmed `/1.0/metadata/configuration`, in the shape Incus 7.5.1 answered on gb (2026-10-13).
@@ -103,7 +136,20 @@ class SimulatedIncus:
         self.rebuilt: list[tuple] = []
         self.backups: dict[tuple, list[dict]] = {}
         self.cut_export = False
+        self.fail_import: str | dict[str, str] | None = None
+        self.half_import = False
+        self.rename_follows = True
+        self.lose_answer: dict[str, int] = {}
+        self.after_volume_read = None
+        self.no_volume_etag = False
+        self.ignore_volume_put = False
+        self.server_config: dict[str, dict] = {}
+        self.volume_used: dict[str, int | None] = {}
         self.fail_create: dict[str, str] = {}
+        self.fail_update: dict[str, str] = {}
+        self.end_on_wait: set[str] = set()
+        self.fail_on_wait: dict[str, str] = {}
+        self.ignore_update: set[str] = set()
         self.hold: set[str] = set()
         self.vanish: set[str] = set()
         self.requests: list[httpx.Request] = []
@@ -121,12 +167,14 @@ class SimulatedIncus:
                 "status": status, "config": dict(config), "devices": dict(devices or {}),
                 "address": pinned or f"10.42.0.{next(self._addresses)}"}
 
-    def _operation(self, description, resources=None, metadata=None, err="", ok=True):
+    def _operation(self, description, resources=None, metadata=None, err="", ok=True,
+                   location=None, project="default"):
         op_id = str(uuid.uuid4())
         status = "Running" if description in self.hold else ("Success" if ok else "Failure")
-        self.operations[op_id] = {"id": op_id, "description": description, "status": status,
-                                  "err": err, "metadata": metadata or {},
-                                  "resources": resources or {}}
+        self.operations[op_id] = {"id": op_id, "class": "task", "description": description,
+                                  "status": status, "err": err, "metadata": metadata or {},
+                                  "resources": resources or {}, "may_cancel": False,
+                                  "location": location or self.member, "project": project}
         return httpx.Response(202, json={
             "type": "async", "status": "Operation created", "status_code": 100,
             "operation": f"/1.0/operations/{op_id}",
@@ -145,6 +193,26 @@ class SimulatedIncus:
     def sent(self, method):
         return [r for r in self.requests if r.method == method]
 
+    def _lost(self, label):
+        """Whether this is the request whose answer never arrives. What it asked for is done."""
+        left = self.lose_answer.get(label)
+        if left is None:
+            return False
+        if left > 1:
+            self.lose_answer[label] = left - 1
+            return False
+        del self.lose_answer[label]
+        return True
+
+    def _mounting(self, project, pool, name, status=None):
+        """(instance, device name) for each disk device on this custom volume."""
+        return [(instance, device_name)
+                for (iproject, _), instance in self.instances.items() if iproject == project
+                for device_name, device in instance["devices"].items()
+                if device.get("type") == "disk" and device.get("pool") == pool
+                and device.get("source") == name
+                and (status is None or instance["status"] == status)]
+
     def instance(self, name, project="default"):
         return self.instances.get((project, name))
 
@@ -161,8 +229,7 @@ class SimulatedIncus:
 
     def _routes(self):
         return [
-            (r"/1\.0", "GET", lambda r: _sync({"auth": "trusted",
-                                                "environment": {"server_clustered": True}})),
+            (r"/1\.0", "GET", self._server),
             (r"/1\.0/cluster/members", "GET", lambda r: _sync(self.members)),
             (r"/1\.0/metrics", "GET", self._metrics),
             (r"/1\.0/resources", "GET", self._resources),
@@ -206,7 +273,10 @@ class SimulatedIncus:
             (r"/1\.0/storage-pools/([^/]+)/resources", "GET", self._pool_resources),
             (r"/1\.0/storage-pools/([^/]+)/volumes", "GET", self._list_volumes),
             (r"/1\.0/storage-pools/([^/]+)/volumes", "POST", self._create_volume),
+            (r"/1\.0/storage-pools/([^/]+)/volumes/custom", "POST", self._import_volume),
             (r"/1\.0/storage-pools/([^/]+)/volumes/custom/([^/]+)", "GET", self._get_volume),
+            (r"/1\.0/storage-pools/([^/]+)/volumes/custom/([^/]+)", "POST", self._rename_volume),
+            (r"/1\.0/storage-pools/([^/]+)/volumes/custom/([^/]+)", "PUT", self._put_volume),
             (r"/1\.0/storage-pools/([^/]+)/volumes/custom/([^/]+)/snapshots", "GET",
              self._list_volume_snapshots),
             (r"/1\.0/storage-pools/([^/]+)/volumes/custom/([^/]+)/snapshots", "POST",
@@ -227,10 +297,17 @@ class SimulatedIncus:
             (r"/1\.0/instances/([^/]+)/state", "PUT", self._change_state),
             (r"/1\.0/instances/([^/]+)/files", "POST", self._push_file),
             (r"/1\.0/instances/([^/]+)/exec", "POST", self._exec),
+            (r"/1\.0/operations", "GET", self._list_operations),
             (r"/1\.0/operations/([^/]+)/wait", "GET", self._wait),
         ]
 
     # -- cluster --------------------------------------------------------------------------
+
+    def _server(self, request):
+        """`config` holds the keys of the member asked: some of them are member-specific."""
+        member = request.url.params.get("target", self._answering(request))
+        return _sync({"auth": "trusted", "environment": {"server_clustered": True},
+                      "config": dict(self.server_config.get(member) or {})})
 
     def _member(self, request, name):
         for member in self.members:
@@ -352,8 +429,9 @@ class SimulatedIncus:
         return _sync({"space": {"total": self.pools[name]["space"]["total"], "used": used}})
 
     def _list_volumes(self, request, pool):
+        """With `target`, only that member's volumes (lab, 2026-12-23)."""
         all_projects = request.url.params.get("all-projects") == "true"
-        project = self._project(request)
+        project, member = self._project(request), request.url.params.get("target")
         listed = []
         for (vproject, vpool, name), volume in self.volumes.items():
             if vpool == pool and (all_projects or vproject == project):
@@ -366,7 +444,7 @@ class SimulatedIncus:
             if root.get("pool") == pool and (all_projects or iproject == project):
                 listed.append({"name": name, "type": "container", "project": iproject,
                                "location": self.member, "config": {}, "used_by": []})
-        return _sync(listed)
+        return _sync([v for v in listed if member is None or v["location"] == member])
 
     def _create_volume(self, request, pool):
         body = json.loads(request.content)
@@ -391,8 +469,120 @@ class SimulatedIncus:
         volume = self.volumes.get((self._project(request), pool, name))
         if volume is None:
             return _error(404, "Storage volume not found")
-        return _sync({"name": name, "type": "custom", "config": dict(volume["config"]),
-                      "location": volume.get("location", self.member)}, etag="v1")
+        answer = _sync({"name": name, "type": "custom", "config": dict(volume["config"]),
+                        "description": volume.get("description", ""),
+                        "location": volume.get("location", self.member)},
+                       etag=None if self.no_volume_etag else self._volume_etag(volume))
+        if self.after_volume_read is not None:
+            change, self.after_volume_read = self.after_volume_read, None
+            change()
+        return answer
+
+    @staticmethod
+    def _volume_etag(volume):
+        return f'"v{volume.get("version", 1)}"'
+
+    def _put_volume(self, request, pool, name):
+        """The whole config, replaced. Honoured only with the ETag of the latest read."""
+        volume = self.volumes.get((self._project(request), pool, name))
+        if volume is None:
+            return _error(404, "Storage volume not found")
+        given = request.headers.get("If-Match")
+        if given is not None and given != self._volume_etag(volume):
+            return _error(412, f"ETag doesn't match: {self._volume_etag(volume)} vs {given}")
+        body = json.loads(request.content)
+        if self.ignore_volume_put:
+            return _sync({})
+        volume["config"] = dict(body.get("config") or {})
+        volume["description"] = body.get("description", "")
+        volume["version"] = volume.get("version", 1) + 1
+        if self._lost("retag"):
+            raise httpx.ReadError("the answer was lost")
+        return _sync({})
+
+    def _rename_volume(self, request, pool, name):
+        """Synchronous. Refused while a running instance has the volume; a stopped instance's
+        device follows the new name (Incus 7.8, lab, 2026-12-23)."""
+        project = self._project(request)
+        volume = self.volumes.get((project, pool, name))
+        if volume is None:
+            return _error(404, "Storage volume not found on this cluster member")
+        new_name = json.loads(request.content)["name"]
+        if (project, pool, new_name) in self.volumes:
+            return _error(409, "Volume by that name already exists")
+        if self._mounting(project, pool, name, "Running"):
+            return _error(500, "Volume is still in use by running instances")
+        if self.rename_follows:
+            for instance, device in self._mounting(project, pool, name):
+                instance["devices"][device] = {**instance["devices"][device], "source": new_name}
+        del self.volumes[(project, pool, name)]
+        volume["version"] = volume.get("version", 1) + 1
+        self.volumes[(project, pool, new_name)] = volume
+        if self._lost("rename"):
+            raise httpx.ReadError("the answer was lost")
+        return _sync({})
+
+    def _import_volume(self, request, pool):
+        """The body is the archive of an export. Incus answers once it has all of it, takes the
+        new volume's config from the index and nothing from the headers but its name, lists
+        the volume from the start of the unpack, and cannot tell an archive that stops between
+        two files from a whole one (lab, 2026-12-23)."""
+        if request.headers.get("Content-Type") != "application/octet-stream":
+            return _error(400, "invalid character 'b' looking for beginning of value")
+        if request.headers.get("X-Incus-type") not in (None, "backup"):
+            return _error(400, "not simulated: an import of another type")
+        body = request.read()       # a body that raises on its way ends the request: nothing
+        if not body:
+            return _error(500, "EOF")
+        files, cut = {}, False
+        try:
+            with tarfile.open(fileobj=io.BytesIO(body), mode="r:") as tar:
+                first = tar.next()
+                if first is None or first.name != INDEX:
+                    return _error(400, "Backup is missing at index.yaml")
+                index = yaml.safe_load(tar.extractfile(first).read())
+                try:
+                    for member in tar:
+                        if member.isreg():
+                            files[member.name] = tar.extractfile(member).read()
+                            cut = cut or len(files[member.name]) < member.size
+                        else:
+                            files[member.name] = None
+                except (tarfile.TarError, EOFError, OSError):
+                    cut = True
+        except (tarfile.TarError, yaml.YAMLError, AttributeError):
+            return _error(400, "Error reading backup file info: archive/tar: invalid tar header")
+        project = self._project(request)
+        name = request.headers.get("X-Incus-name") or index["name"]
+        location = request.url.params.get("target", self._answering(request))
+        resources = {"storage_volumes": [f"/1.0/storage-pools/{pool}/volumes/custom/{name}"]}
+        failure = None
+        if (project, pool, name) in self.volumes:
+            failure = (f'Create custom volume from backup: Volume "{name}" already exists in '
+                       f'pool "{pool}"')
+        elif "config" not in index:
+            failure = ("Create custom volume from backup: Valid volume config not found in "
+                       "index")
+        elif cut or "backup/volume" not in files:
+            failure = ("Create custom volume from backup: Error starting unpack: Failed to "
+                       "run: tar -xf -: exit status 2 (tar: Unexpected EOF in archive)")
+        elif isinstance(self.fail_import, dict):
+            failure = self.fail_import.get(name)
+        elif self.fail_import:
+            failure = self.fail_import
+        if failure is not None:
+            return self._operation(IMPORTING, resources, err=failure, ok=False,
+                                   location=location, project=project)
+        data = files.get("backup/volume/data") or b""
+        self.volumes[(project, pool, name)] = {
+            "config": dict(index["config"]["volume"].get("config") or {}),
+            "location": location,
+            "data": data[:len(data) // 2] if self.half_import else data}
+        answer = self._operation(IMPORTING, resources, location=location, project=project)
+        if self.half_import:
+            self.half_import = False
+            self.operations.clear()
+        return answer
 
     def _delete_volume(self, request, pool, name):
         key = (self._project(request), pool, name)
@@ -433,16 +623,21 @@ class SimulatedIncus:
         if volume is None:
             return _error(404, "Storage volume not found")
         out = io.BytesIO()
-        with tarfile.open(fileobj=out, mode="w") as tar:
-            index = tarfile.TarInfo("backup/index.yaml")
-            tar.addfile(index)
+        with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+            text = index_yaml(name, pool, self.pools[pool]["driver"],
+                              volume.get("location", self.member), volume["config"])
+            index = tarfile.TarInfo(INDEX)
+            index.size = len(text)
+            tar.addfile(index, io.BytesIO(text))
             root = tarfile.TarInfo("backup/volume")
             root.type = tarfile.DIRTYPE
             tar.addfile(root)
             data = tarfile.TarInfo("backup/volume/data")
             data.size = len(volume.get("data", b""))
             tar.addfile(data, io.BytesIO(volume.get("data", b"")))
-        archive = out.getvalue()
+            members_end = tar.offset
+        # Incus ends an archive with two empty blocks and no padding to a record.
+        archive = out.getvalue()[:members_end] + bytes(1024)
         return httpx.Response(200, content=archive[:1024] if self.cut_export else archive,
                               headers={"Content-Type": "application/octet-stream"})
 
@@ -461,7 +656,8 @@ class SimulatedIncus:
                 return _error(404, "Instance not found")
             size = instance["devices"].get("root", {}).get("size", "0GiB")
         quota = int(size.removesuffix("GiB")) * GiB if size.endswith("GiB") else 0
-        return _sync({"usage": {"total": quota, "used": 64 * 2**20}})
+        used = self.volume_used.get(name, 64 * 2**20)
+        return _sync({"usage": {"total": quota, **({} if used is None else {"used": used})}})
 
     # -- instances ------------------------------------------------------------------------
 
@@ -760,6 +956,16 @@ class SimulatedIncus:
             # What Incus answers when a PUT leaves out a volatile key (measured 2026-10-13).
             return self._operation("Updating instance", ok=False,
                                    err="Volatile idmap keys can't be deleted by the user")
+        for device_name, device in (body.get("devices") or {}).items():
+            if device.get("type") == "disk" and device.get("pool") and device.get("source") \
+                    and (key[0], device["pool"], device["source"]) not in self.volumes:
+                # On a running instance Incus also drops the mount it had (lab, 2026-12-23).
+                return _error(404, f'Failed add validation for device "{device_name}": Failed '
+                                   f'loading custom volume: Storage volume not found')
+        if name in self.fail_update:
+            return self._operation("Updating instance", ok=False, err=self.fail_update[name])
+        if name in self.ignore_update:
+            return self._operation("Updating instance")     # it says done, and nothing changed
         instance["config"] = config
         instance["devices"] = dict(body.get("devices") or {})
         return self._operation("Updating instance")
@@ -791,8 +997,25 @@ class SimulatedIncus:
         del self.files[key]
         return _sync({})
 
+    def _list_operations(self, request):
+        """Every operation of the project, by state. Each member lists the others' too."""
+        listed: dict[str, list] = {}
+        for operation in self.operations.values():
+            if operation["project"] == self._project(request):
+                listed.setdefault(operation["status"].lower(), []).append(dict(operation))
+        return _sync(listed)
+
     def _wait(self, request, op_id):
         operation = self.operations.get(op_id)
         if operation is None or operation["description"] in self.vanish:
             return _error(404, "Operation not found")
+        if operation["status"] == "Running" and operation["description"] in self.end_on_wait:
+            operation["status"] = "Success"
+        if operation["status"] == "Running" and operation["description"] in self.fail_on_wait:
+            # A failed import takes its volume with it (lab, 2026-12-23).
+            operation["status"] = "Failure"
+            operation["err"] = self.fail_on_wait[operation["description"]]
+            for path in operation["resources"].get("storage_volumes") or []:
+                _, pool, _, _, name = path.removeprefix("/1.0/").split("/")
+                self.volumes.pop((operation["project"], pool, name), None)
         return _sync(operation)

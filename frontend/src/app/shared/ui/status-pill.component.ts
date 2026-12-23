@@ -34,7 +34,7 @@ const LOOKS: { [K in keyof Messages['status']]: { [S in keyof Messages['status']
   stack: {
     new: ['neutral', 'square'], applying: ['info', 'spin'], active: ['success', 'dot'],
     failed: ['danger', 'cross'], unknown: ['unknown', 'ring'], deleting: ['info', 'spin'],
-    deleted: ['neutral', 'square'],
+    deleted: ['neutral', 'square'], restoring: ['info', 'spin'],
   },
   operation: {
     pending: ['neutral', 'square'], running: ['info', 'spin'], completed: ['success', 'check'],
@@ -48,6 +48,10 @@ const LOOKS: { [K in keyof Messages['status']]: { [S in keyof Messages['status']
   backup: {
     running: ['info', 'spin'], stored: ['info', 'dot'], readable: ['success', 'check'],
     failed: ['danger', 'cross'], unknown: ['unknown', 'ring'],
+  },
+  restore: {
+    running: ['info', 'spin'], completed: ['success', 'check'], failed: ['danger', 'cross'],
+    unknown: ['unknown', 'ring'],
   },
 };
 

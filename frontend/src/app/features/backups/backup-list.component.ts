@@ -8,6 +8,7 @@ import { t } from '../../core/i18n';
 import { formatAbsolute, formatBytes, formatWhen } from '../../shared/format';
 import { CORRAL_UI, Pages, ToastService } from '../../shared/ui';
 import { BackupFeed, checkable } from './backup-feed';
+import { offered } from './restore-map';
 
 /** The backups of one stack, or of every stack when `stack` is null (ADR 0020). */
 @Component({
@@ -23,8 +24,7 @@ import { BackupFeed, checkable } from './backup-feed';
       </div>
       <ng-content select="[section-actions]" />
     </header>
-    <div class="flex flex-col items-start gap-2 px-5 py-3 text-small">
-      <p class="text-muted">{{ t().backups.history.noRestore }}</p>
+    <div class="flex flex-col items-start gap-2 px-5 py-3 text-small empty:hidden">
       <ng-content select="[section-notice]" />
       @if (feed.error()) {
         <corral-alert tone="danger">{{ feed.error() }}</corral-alert>
@@ -74,7 +74,10 @@ import { BackupFeed, checkable } from './backup-feed';
                   }
                 </td>
                 @if (auth.can('operator')) {
-                  <td corralTd class="text-right">
+                  <td corralTd class="text-right whitespace-nowrap">
+                    @if (restoreOffered(backup)) {
+                      <a corralButton="ghost" size="sm" [routerLink]="['/backups', backup.id, 'restore']">{{ t().backups.history.restore }}</a>
+                    }
                     @if (checkable(backup)) {
                       <button corralButton="ghost" size="sm" type="button" [busy]="isChecking(backup)"
                               [disabled]="isChecking(backup)" (click)="check(backup)">
@@ -101,6 +104,7 @@ export class BackupListComponent implements OnInit {
   protected readonly auth = inject(AuthService);
   protected readonly t = t;
   protected readonly checkable = checkable;
+  protected readonly restoreOffered = offered;
 
   readonly stack = input<string | null>(null);
   readonly heading = input.required<string>();

@@ -173,6 +173,25 @@ def secret_values(stack_id: str) -> dict:
         db.select(StackSecret).filter_by(stack_id=stack_id)).scalars() if row.value_encrypted}
 
 
+def replace_secret_values(stack_id: str, values: dict, set_by: str) -> list[str]:
+    """Give these declared secrets the values of a backup, generated ones included (ADR 0020,
+    "Restore"): the data restored with them was written under those values. Returns the names
+    that changed. The caller commits."""
+    rows = {row.name: row for row in db.session.execute(
+        db.select(StackSecret).filter_by(stack_id=stack_id)).scalars()}
+    undeclared = sorted(set(values) - set(rows))
+    if undeclared:
+        raise ValueError(f"the stack declares no secret {', '.join(undeclared)}")
+    changed = []
+    for name, value in sorted(values.items()):
+        row = rows[name]
+        if row.value_encrypted is not None and decrypt(row.value_encrypted) == value:
+            continue
+        row.value_encrypted, row.set_by, row.set_at = encrypt(value), set_by, _now()
+        changed.append(name)
+    return changed
+
+
 # -- plans --------------------------------------------------------------------------------------
 
 def _compute(incus, cluster, stack: Stack, kind: str, revision_number: int | None):
@@ -304,8 +323,10 @@ def describe_stack(stack: Stack, *, full: bool = False) -> dict:
                                  "set": s.value_encrypted is not None, "set_by": s.set_by,
                                  "set_at": s.set_at.isoformat() if s.set_at else None}
                                 for s in secret_rows(stack)]
+        # What changed the stack last: an applied plan, or a part of a restore. Not a backup.
         last = db.session.execute(db.select(Operation).filter(
-            Operation.stack_id == stack.id, Operation.plan_id.is_not(None))
+            Operation.stack_id == stack.id,
+            db.or_(Operation.plan_id.is_not(None), Operation.restore_id.is_not(None)))
                                   .order_by(Operation.id.desc()).limit(1)).scalar_one_or_none()
         described["last_operation"] = describe_operation(last) if last else None
         described["routes"] = (_declared_routes(stack, revision_of(stack).normalized)
@@ -387,6 +408,11 @@ def describe_operation(operation: Operation, *, steps: bool = False) -> dict:
                  if operation.finished_at else None}
     stack = db.session.get(Stack, operation.stack_id)
     described["stack"] = stack.name if stack else None
+    # A restore is two operations, one after the other (ADR 0020): `next` is the one to follow.
+    described["restore"], described["next"] = operation.restore_id, None
+    if operation.restore_id is not None:
+        described["next"] = db.session.execute(db.select(db.func.min(Operation.id)).filter(
+            Operation.restore_id == operation.restore_id, Operation.id > operation.id)).scalar()
     if steps:
         described["steps"] = [{
             "position": s.position, "action": s.action, "target": s.target,
