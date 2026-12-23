@@ -1,19 +1,22 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, inject, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, inject, input, output, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 
 import { Backup } from '../../core/api-types';
 import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { t } from '../../core/i18n';
-import { formatAbsolute, formatBytes, formatWhen } from '../../shared/format';
+import { firstLine, formatAbsolute, formatBytes, formatInZone, formatWhen } from '../../shared/format';
+import { principal } from '../../shared/principal';
 import { CORRAL_UI, Pages, ToastService } from '../../shared/ui';
-import { BackupFeed, checkable } from './backup-feed';
+import { BackupFeed } from './backup-feed';
+import { BackupProblem, complete, deletionFailed, lostWith, problem } from './backup-rows';
 import { offered } from './restore-map';
 
 /** The backups of one stack, or of every stack when `stack` is null (ADR 0020). */
 @Component({
   selector: 'corral-backup-list',
-  imports: [RouterLink, ...CORRAL_UI],
+  imports: [FormsModule, RouterLink, ...CORRAL_UI],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block rounded-panel border border-line bg-surface' },
   template: `
@@ -50,24 +53,33 @@ import { offered } from './restore-map';
             @for (backup of pages.items(); track backup.id) {
               <tr corralTr>
                 @if (!stack()) {
-                  <td corralTd><a [routerLink]="['/stacks', backup.stack]" class="font-mono text-accent hover:underline">{{ backup.stack }}</a></td>
+                  <td corralTd>
+                    @if (backup.stack_deleted) {
+                      <span class="flex items-center gap-2"><code>{{ backup.stack }}</code><corral-badge>{{ t().backups.history.stackDeleted }}</corral-badge></span>
+                    } @else {
+                      <a [routerLink]="['/stacks', backup.stack]" class="font-mono text-accent hover:underline">{{ backup.stack }}</a>
+                    }
+                  </td>
                 }
                 <td corralTd><time [attr.datetime]="backup.created_at" [title]="absolute(backup.created_at)">{{ when(backup.created_at) }}</time></td>
                 <td corralTd class="font-mono">{{ backup.target }}</td>
                 <td corralTd>
                   <span class="flex flex-col items-start gap-1">
-                    <corral-status-pill kind="backup" [status]="backup.status" />
-                    @if (backup.error) {
-                      <span class="max-w-80 whitespace-normal text-meta text-danger">{{ backup.error }}</span>
+                    <corral-status-pill kind="backup" [status]="deletionFailed(backup) ? 'delete-failed' : backup.status" />
+                    @if (problem(backup); as found) {
+                      <span class="max-w-80 text-meta break-words whitespace-normal" [class]="found.kind === 'later' ? 'text-warning' : 'text-danger'">{{ problemText(found) }}</span>
+                      @if (found.rest !== null) {
+                        <a [routerLink]="['/operations', found.rest]" class="text-meta text-accent hover:underline">{{ t().backups.history.rest(found.rest) }}</a>
+                      }
                     }
                     @if (backup.check_error) {
-                      <span class="max-w-80 whitespace-normal text-meta text-danger">{{ t().backups.history.checkFailed(backup.check_error) }}</span>
+                      <span class="max-w-80 text-meta break-words whitespace-normal text-danger">{{ t().backups.history.checkFailed(firstLine(backup.check_error)) }}</span>
                     }
                   </span>
                 </td>
                 <td corralTd class="text-right">{{ bytes(backup.bytes_read) }}</td>
                 <td corralTd class="text-right">{{ bytes(backup.bytes_added) }}</td>
-                <td corralTd>{{ backup.created_by }}</td>
+                <td corralTd><span [title]="backup.scheduled_for ? dueText(backup.scheduled_for) : ''">{{ principal(backup.created_by) }}</span></td>
                 <td corralTd>
                   @if (backup.operation !== null) {
                     <a [routerLink]="['/operations', backup.operation]" class="font-mono text-accent hover:underline">{{ backup.operation }}</a>
@@ -84,6 +96,9 @@ import { offered } from './restore-map';
                         {{ isChecking(backup) ? t().backups.checking : t().backups.check }}
                       </button>
                     }
+                    @if (backup.deletable && auth.can('admin')) {
+                      <button corralButton="ghost" size="sm" type="button" (click)="startDelete(backup)">{{ t().backups.history.delete }}</button>
+                    }
                   </td>
                 }
               </tr>
@@ -97,13 +112,40 @@ import { offered } from './restore-map';
     } @else if (!feed.error()) {
       <p class="px-5 py-4 text-small text-muted">{{ t().common.loading }}</p>
     }
+
+    <corral-dialog [heading]="deleteHeading()" [open]="!!deleting()" [busy]="removing()" (closed)="deleting.set(null)">
+      @if (deleting(); as backup) {
+        <p class="text-small">{{ t().backups.history.deleteExplain }}</p>
+        @if (lost(); as what) {
+          <corral-alert tone="warning">{{ what === 'only' ? t().backups.history.deleteOnly : t().backups.history.deleteNewest }}</corral-alert>
+        }
+        <form ngNativeValidate class="flex flex-col gap-4" (ngSubmit)="remove(backup)">
+          <corral-field [label]="t().common.typeToConfirm(backup.stack)" controlId="delete-backup">
+            <input corralControl id="delete-backup" name="confirm" class="font-mono" autocomplete="off" [(ngModel)]="confirmation" />
+          </corral-field>
+          @if (deleteError()) {
+            <corral-alert tone="danger">{{ deleteError() }}</corral-alert>
+          }
+          <div class="flex justify-end gap-2">
+            <button corralButton type="button" [disabled]="removing()" (click)="deleting.set(null)">{{ t().common.cancel }}</button>
+            <button corralButton="danger" type="submit" [busy]="removing()" [disabled]="removing() || confirmation !== backup.stack">
+              {{ removing() ? t().common.deleting : t().backups.history.deleteConfirm }}
+            </button>
+          </div>
+        </form>
+      }
+    </corral-dialog>
   `,
 })
 export class BackupListComponent implements OnInit {
   private readonly toasts = inject(ToastService);
   protected readonly auth = inject(AuthService);
   protected readonly t = t;
-  protected readonly checkable = checkable;
+  protected readonly checkable = complete;
+  protected readonly deletionFailed = deletionFailed;
+  protected readonly problem = problem;
+  protected readonly firstLine = firstLine;
+  protected readonly principal = principal;
   protected readonly restoreOffered = offered;
 
   readonly stack = input<string | null>(null);
@@ -116,6 +158,22 @@ export class BackupListComponent implements OnInit {
   protected readonly pages = new Pages(this.rows);
   /** The stack's volumes marked for backup; undefined until read. */
   readonly volumes = computed(() => this.feed.view()?.volumes);
+  /** One stack's: what its manifest schedules, null when nothing; undefined until read. */
+  readonly schedule = computed(() => this.feed.view()?.schedule);
+  readonly runs = computed(() => this.feed.view()?.runs ?? []);
+
+  protected readonly deleting = signal<Backup | null>(null);
+  protected readonly removing = signal(false);
+  protected readonly deleteError = signal('');
+  protected confirmation = '';
+  protected readonly deleteHeading = computed(() => {
+    const backup = this.deleting();
+    return backup ? t().backups.history.deleteHeading(backup.stack, formatAbsolute(backup.created_at)) : '';
+  });
+  protected readonly lost = computed(() => {
+    const backup = this.deleting();
+    return backup && lostWith(backup, this.rows());
+  });
 
   constructor() {
     inject(DestroyRef).onDestroy(() => this.feed.stop());
@@ -133,6 +191,45 @@ export class BackupListComponent implements OnInit {
     if (await this.feed.check(backup)) {
       this.toasts.show(t().backups.history.checkStarted);
     }
+  }
+
+  protected startDelete(backup: Backup): void {
+    this.confirmation = '';
+    this.deleteError.set('');
+    this.deleting.set(backup);
+  }
+
+  protected async remove(backup: Backup): Promise<void> {
+    if (this.confirmation !== backup.stack) {
+      return;
+    }
+    this.removing.set(true);
+    this.deleteError.set('');
+    const refused = await this.feed.remove(backup);
+    this.removing.set(false);
+    if (refused) {
+      this.deleteError.set(refused);
+      return;
+    }
+    this.deleting.set(null);
+    this.toasts.show(t().backups.history.deleteStarted);
+  }
+
+  protected problemText(found: BackupProblem): string {
+    const words = t().backups.history;
+    switch (found.kind) {
+      case 'later':
+        return words.laterFailed(found.line);
+      case 'delete':
+        return words.deleteFailed(found.line);
+      default:
+        return found.line;
+    }
+  }
+
+  protected dueText(due: string): string {
+    const view = this.feed.view();
+    return t().backups.history.scheduledFor(formatInZone(due, view?.time_zone ?? view?.schedule?.time_zone));
   }
 
   protected bytes(value: number | null): string {

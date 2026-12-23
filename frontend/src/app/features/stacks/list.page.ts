@@ -6,7 +6,9 @@ import { Stack } from '../../core/api-types';
 import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { t } from '../../core/i18n';
+import { firstLine } from '../../shared/format';
 import { CORRAL_UI, Pages } from '../../shared/ui';
+import { scheduleStatus } from '../backups/schedule';
 
 @Component({
   selector: 'corral-stack-list',
@@ -41,6 +43,7 @@ import { CORRAL_UI, Pages } from '../../shared/ui';
                   <th corralTh>{{ t().stacks.list.revision }}</th>
                   <th corralTh>{{ t().common.project }}</th>
                   <th corralTh>{{ t().stacks.list.member }}</th>
+                  <th corralTh>{{ t().stacks.list.backups }}</th>
                 </tr>
               </thead>
               <tbody>
@@ -60,6 +63,18 @@ import { CORRAL_UI, Pages } from '../../shared/ui';
                     </td>
                     <td corralTd><code>{{ stack.project }}</code></td>
                     <td corralTd><code>{{ stack.member ?? '—' }}</code></td>
+                    <td corralTd>
+                      @if (stack.backups; as backups) {
+                        <span class="flex flex-col items-start gap-1">
+                          <corral-status-pill kind="schedule" [status]="scheduleStatus(backups)" />
+                          @if (backups.attention; as attention) {
+                            <a [routerLink]="['/stacks', stack.name]" class="max-w-80 text-meta break-words whitespace-normal text-danger hover:underline">{{ firstLine(attention.reason) }}</a>
+                          }
+                        </span>
+                      } @else {
+                        —
+                      }
+                    </td>
                   </tr>
                 }
               </tbody>
@@ -80,6 +95,8 @@ export class StackListPage {
   protected readonly pages = new Pages(computed(() => this.stacks() ?? []));
   protected readonly error = signal('');
   protected readonly t = t;
+  protected readonly firstLine = firstLine;
+  protected readonly scheduleStatus = scheduleStatus;
 
   constructor() {
     this.api

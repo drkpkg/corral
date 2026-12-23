@@ -13,7 +13,15 @@ export const es = {
   operation: { pending: 'En cola', running: 'En curso', completed: 'Completada', failed: 'Fallida', unknown: 'Desconocida' },
   step: { pending: 'Pendiente', running: 'En curso', succeeded: 'Hecho', failed: 'Falló', unknown: 'Desconocido', skipped: 'Omitido' },
   plan: { ready: 'Por aplicar', applied: 'Aplicado', stale: 'Caducado' },
-  backup: { running: 'En curso', stored: 'Guardada', readable: 'Legible', failed: 'Fallida', unknown: 'Desconocida' },
+  backup: {
+    running: 'En curso', stored: 'Guardada', readable: 'Legible', failed: 'Fallida', unknown: 'Desconocida',
+    deleting: 'Eliminando…', 'delete-failed': 'No eliminada',
+  },
+  schedule: {
+    scheduled: 'Programada', running: 'En curso', waiting: 'En espera', failed: 'Copia fallida',
+    'not-started': 'No empezó', unreadable: 'Sin confirmar',
+  },
+  run: { completed: 'Completada', failed: 'Fallida', missed: 'No empezó' },
   restore: { running: 'En curso', completed: 'Completada', failed: 'Fallida', unknown: 'Desconocida' },
 };
 
@@ -31,6 +39,14 @@ export const en: typeof es = {
   operation: { pending: 'Queued', running: 'Running', completed: 'Completed', failed: 'Failed', unknown: 'Unknown' },
   step: { pending: 'Pending', running: 'Running', succeeded: 'Done', failed: 'Failed', unknown: 'Unknown', skipped: 'Skipped' },
   plan: { ready: 'Ready to apply', applied: 'Applied', stale: 'Stale' },
-  backup: { running: 'Running', stored: 'Stored', readable: 'Readable', failed: 'Failed', unknown: 'Unknown' },
+  backup: {
+    running: 'Running', stored: 'Stored', readable: 'Readable', failed: 'Failed', unknown: 'Unknown',
+    deleting: 'Deleting…', 'delete-failed': 'Not deleted',
+  },
+  schedule: {
+    scheduled: 'Scheduled', running: 'Running', waiting: 'Waiting', failed: 'Backup failed',
+    'not-started': 'Did not start', unreadable: 'Not confirmed',
+  },
+  run: { completed: 'Completed', failed: 'Failed', missed: 'Did not start' },
   restore: { running: 'Running', completed: 'Completed', failed: 'Failed', unknown: 'Unknown' },
 };

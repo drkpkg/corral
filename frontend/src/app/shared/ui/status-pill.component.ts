@@ -47,8 +47,14 @@ const LOOKS: { [K in keyof Messages['status']]: { [S in keyof Messages['status']
   plan: { ready: ['info', 'pause'], applied: ['success', 'check'], stale: ['neutral', 'square'] },
   backup: {
     running: ['info', 'spin'], stored: ['info', 'dot'], readable: ['success', 'check'],
-    failed: ['danger', 'cross'], unknown: ['unknown', 'ring'],
+    failed: ['danger', 'cross'], unknown: ['unknown', 'ring'], deleting: ['info', 'spin'],
+    'delete-failed': ['danger', 'cross'],
   },
+  schedule: {
+    scheduled: ['neutral', 'dot'], running: ['info', 'spin'], waiting: ['neutral', 'pause'],
+    failed: ['danger', 'cross'], 'not-started': ['danger', 'triangle'], unreadable: ['danger', 'triangle'],
+  },
+  run: { completed: ['success', 'check'], failed: ['danger', 'cross'], missed: ['danger', 'triangle'] },
   restore: {
     running: ['info', 'spin'], completed: ['success', 'check'], failed: ['danger', 'cross'],
     unknown: ['unknown', 'ring'],

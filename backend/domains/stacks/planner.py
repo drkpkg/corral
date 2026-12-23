@@ -6,7 +6,8 @@ from. A plan is read-only: it writes nothing to Incus and nothing to the databas
 Phase 2 plans a stack's creation, a resumed creation (what an interrupted apply left is
 observed and not redone), and its deletion. Changing what exists is phase 3, and a plan that
 would need it is refused, as is any plan built on something that could not be read (unknown is
-not zero).
+not zero). A revision that changes only what nothing in Incus is made from, such as `backups`,
+has a plan with no actions: applying it records the revision.
 """
 
 import hashlib
@@ -14,13 +15,17 @@ import json
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
+from domains.backups import declared
 from domains.cluster import gpus, observation
 from domains.cluster.sizes import parse_size
 from domains.ingress.plan import plan_route_removal, plan_routes, routes_still_served
 from domains.operations import evidence
 from domains.stacks import addresses, interpolation, names, vantage
 from domains.stacks.actions import ACTIONS
+from domains.stacks.manifest import built
+from domains.stacks.models import StackRevision
 from domains.stacks.observe import everything, observe, owned_objects, snapshot
+from infrastructure.database import db
 from infrastructure.incus import IncusError, IncusUnreachable, NotFound, ScopeError
 
 OCI_SERVERS = {"docker.io": "https://docker.io"}
@@ -331,6 +336,19 @@ def capacity(incus, facts: _Facts, bookings: dict[str, int],
     return problems
 
 
+def _is_current(stack, revision, made_from: str | None) -> bool:
+    """Whether an instance made from revision `made_from` is what `revision` asks for: the same
+    revision, or one that differs only in what no instance is made from. Its key keeps the
+    number it was made from."""
+    if made_from == str(revision.number):
+        return True
+    # Compared as text: the key is a string that anybody with access to Incus may have edited.
+    before = db.session.execute(db.select(StackRevision.normalized).filter(
+        StackRevision.stack_id == stack.id,
+        db.cast(StackRevision.number, db.String) == made_from)).scalar_one_or_none()
+    return before is not None and built(before) == built(revision.normalized)
+
+
 def plan_apply(incus, cluster, stack, revision, secrets_set: set[str]) -> PlanResult:
     manifest = revision.normalized
     stack_name = manifest["metadata"]["name"]
@@ -397,7 +415,7 @@ def plan_apply(incus, cluster, stack, revision, secrets_set: set[str]) -> PlanRe
         found = owned_instances.pop(service_name, None)
         needs_start = True
         if found is not None:
-            if found["revision"] != str(revision.number):
+            if not _is_current(stack, revision, found["revision"]):
                 problems.append(f"instance {found['name']} was made from revision "
                                 f"{found['revision']}; updating it comes with PLAN phase 3")
                 continue
@@ -463,6 +481,9 @@ def plan_apply(incus, cluster, stack, revision, secrets_set: set[str]) -> PlanRe
         actions.append(_action(action["action"], action["target"], action["summary"],
                                action["params"], action.get("timeout")))
     notes += routed.notes
+    backup_problems, backup_notes = declared.plan(stack, manifest)
+    problems += backup_problems
+    notes += backup_notes
     problems += capacity(incus, site, bookings)
     if problems:
         raise PlanRefused(problems)
@@ -585,6 +606,6 @@ def plan_delete(incus, stack) -> PlanResult:
                            "  check that nothing carries the stack's key", {}))
     document = {"kind": "delete", "stack": stack.name, "project": stack.project,
                 "member": stack.member, "revision": None, "from_revision": stack.applied_revision,
-                "actions": actions, "notes": [], "books": {}}
+                "actions": actions, "notes": declared.delete_notes(stack), "books": {}}
     return PlanResult(document, plan_hash(document, [snapshot(owned), routed], None, []),
                       stack.member or "")

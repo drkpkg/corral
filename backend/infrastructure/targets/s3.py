@@ -9,7 +9,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 from botocore.session import Session
 
-from domains.backups.port import Entry, Field, MissingFile, TargetError, clean_path
+from domains.backups.port import Entry, Field, MissingFile, Swept, TargetError, clean_path
 
 _MISSING = {"404", "NoSuchKey", "NotFound"}
 
@@ -108,6 +108,10 @@ class S3Target:
                 self._client.delete_object(Bucket=self._bucket, Key=self._key(path))
         except MissingFile:
             return
+
+    def sweep(self, older_than: float, timeout: float) -> Swept:
+        """A put is one request, and one that was cut leaves nothing (lab/README.md)."""
+        return Swept(removed=0, kept=0)
 
     def close(self) -> None:
         self._client.close()

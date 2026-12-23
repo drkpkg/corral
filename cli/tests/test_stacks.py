@@ -61,6 +61,23 @@ def test_validate_prints_each_problem_with_its_path(manifest, capsys):
     assert api.body("POST", "/api/v1/stacks/validate") == {"manifest": MANIFEST}
 
 
+def test_a_plan_that_only_changes_the_backups_still_asks_to_be_applied(manifest, capsys):
+    """Its schedule starts with the apply, and not when the manifest is stored."""
+    note = "backups: `0 3 * * *` to nas, keeps daily 7, volumes pgdata"
+    answers = {
+        ("POST", "/api/v1/stacks/validate"): (200, {"valid": True, "name": "shop"}),
+        ("PUT", "/api/v1/stacks/shop"): (201, {"revision": {"number": 2}, "created": True})}
+    changed = {**PLAN, "from_revision": 1, "actions": [], "books": {}, "notes": [note]}
+    for plan, expected in (
+            (changed, ["nothing changes in Incus", "apply it to put revision 2 into effect"]),
+            ({**changed, "notes": []}, ["nothing to do", "to record revision 2 as applied"]),
+            ({**changed, "from_revision": 2}, ["nothing to do", "to record revision 2"])):
+        api = Api({**answers, ("POST", "/api/v1/stacks/shop/plans"): (201, plan)})
+        assert run(api, "plan", manifest) == 0
+        out = capsys.readouterr().out
+        assert all(line in out for line in [*expected, "corral apply p-1", *plan["notes"]])
+
+
 def test_plan_stores_the_revision_exactly_as_written_and_prints_the_plan(manifest, capsys):
     api = Api({
         ("POST", "/api/v1/stacks/validate"): (200, {"valid": True, "name": "shop"}),

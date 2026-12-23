@@ -5,7 +5,13 @@ make check-migrations compares the migration chain, replayed from nothing, with 
 registers on `db.metadata`. A model that is not imported here is invisible to that check.
 """
 
-from domains.backups.models import Backup, RecoveryKey, Restore, Target  # noqa: F401
+from domains.backups.models import (  # noqa: F401
+    Backup,
+    RecoveryKey,
+    Restore,
+    ScheduledRun,
+    Target,
+)
 from domains.cluster.models import Cluster, PoolBacking  # noqa: F401
 from domains.identity.models import ApiToken, RoleAssignment  # noqa: F401
 from domains.instances.models import InstanceAction  # noqa: F401

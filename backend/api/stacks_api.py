@@ -10,6 +10,7 @@ returned (ADR 0011, CLAUDE.md).
 from flask import g, jsonify, request
 
 from api import api_v1
+from domains.backups import schedule
 from domains.operations import runner
 from domains.operations.models import Operation
 from domains.stacks import service
@@ -49,7 +50,8 @@ def list_stacks():
     query = db.select(Stack).order_by(Stack.name)
     if request.args.get("deleted") != "true":
         query = query.filter(Stack.status != "deleted")
-    return jsonify({"stacks": [service.describe_stack(s)
+    backups = schedule.summaries()
+    return jsonify({"stacks": [{**service.describe_stack(s), "backups": backups.get(s.id)}
                                for s in db.session.execute(query).scalars()]})
 
 

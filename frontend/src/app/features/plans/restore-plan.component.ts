@@ -6,22 +6,16 @@ import { RestorePlan, RestorePlanService } from '../../core/api-types';
 import { t } from '../../core/i18n';
 import { formatAbsolute, formatBytes, formatWhen } from '../../shared/format';
 import { BadgeTone, CORRAL_UI } from '../../shared/ui';
-import { Phase, RestoreKindPlan, effects, phases, spoolState } from './restore-plan';
+import { Phase, RestoreKindPlan, effects, phases, readSpool } from './restore-plan';
 
 const SECRET_TONES: Record<string, BadgeTone> = { differs: 'warning', set: 'danger' };
 
-/** Where Incus spools the archives and what is free there, or '' when nothing is left to import. */
+/** Where Incus spools the archives and what is free there, or '' when that was not read. */
 function spoolLine(plan: RestorePlan): string {
-  const words = t().plans.restore;
-  const spool = plan.spool;
-  switch (spoolState(plan)) {
-    case 'known':
-      return words.spool(formatBytes(spool.needed), spool.volume ?? spool.member, spool.member, formatBytes(spool.free));
-    case 'unknown':
-      return words.spoolUnknown(formatBytes(spool.needed), spool.member);
-    default:
-      return '';
-  }
+  const spool = readSpool(plan);
+  return spool
+    ? t().plans.restore.spool(formatBytes(spool.needed), spool.volume ?? spool.member, spool.member, formatBytes(spool.free))
+    : '';
 }
 
 /**

@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy.dialects.postgresql import insert
 
+from domains.backups import declared
 from domains.backups.models import Backup, RecoveryKey, Restore, Target
 from domains.backups.port import BackupTarget, Field, MissingFile, TargetError, clean_path
 from domains.operations.models import OPEN, Operation
@@ -104,11 +105,18 @@ def secret_fields(kind: str) -> list[str]:
     return [f.name for f in kinds.fields(kind) if f.secret]
 
 
+def credentials(target: Target) -> list[str]:
+    """The values that no error or detail may show."""
+    settings = stored_settings(target)
+    return [str(settings[name]) for name in secret_fields(target.kind) if settings.get(name)]
+
+
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
 
 
-def describe(target: Target) -> dict:
+def describe(target: Target, users: dict[str, list[str]] | None = None) -> dict:
+    """`users`: what `declared.users()` answers, when many targets are described."""
     settings = stored_settings(target)
     fields = kinds.fields(target.kind)
     return {
@@ -119,14 +127,16 @@ def describe(target: Target) -> dict:
         "insecure": kinds.insecure(target.kind, settings),
         "checked_at": _iso(target.checked_at), "check_error": target.check_error,
         "created_by": target.created_by, "created_at": _iso(target.created_at),
+        "used_by": (declared.users() if users is None else users).get(target.name, []),
     }
 
 
 def overview() -> dict:
     targets = db.session.execute(db.select(Target).order_by(Target.name)).scalars()
     key = db.session.execute(db.select(RecoveryKey)).scalar_one_or_none()
+    users = declared.users()
     return {
-        "targets": [describe(t) for t in targets],
+        "targets": [describe(t, users) for t in targets],
         "kinds": [{"kind": kind, "fields": [
             {"name": f.name, "type": f.type, "required": f.required, "secret": f.secret,
              "default": f.default} for f in kinds.fields(kind)]} for kind in kinds.KINDS],
@@ -210,6 +220,12 @@ def delete(name: str) -> None:
             db.select(Operation.id).join(Restore, Restore.id == Operation.restore_id)
             .join(Backup, Backup.id == Restore.backup_id).filter(
                 Backup.target_id == target.id, Operation.status.in_(OPEN))
+            .limit(1)).scalar_one_or_none()
+    if busy is None:
+        # A prune names no backup: it works on every target its stack has backups on.
+        busy = db.session.execute(db.select(Operation.id).filter(
+            Operation.kind == "backup-prune", Operation.status.in_(OPEN), Operation.stack_id.in_(
+                db.select(Backup.stack_id).filter_by(target_id=target.id)))
             .limit(1)).scalar_one_or_none()
     if busy is not None:
         raise ProblemDetailError(409, "The target is in use",

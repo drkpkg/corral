@@ -3,6 +3,7 @@ The stack lifecycle (ADR 0004, ADR 0005): store a revision, set secrets, plan, a
 the stack when its operation ends. The API and the CLI both come through here.
 """
 
+import json
 import secrets as random
 import string
 from datetime import UTC, datetime
@@ -161,16 +162,33 @@ def set_secret(stack_name: str, secret_name: str, value: str, principal: str) ->
                                  "own operation (docs/manifest.md).")
     if not isinstance(value, str) or not value:
         raise ProblemDetailError(422, "Empty value", "A secret's value cannot be empty.")
-    row.value_encrypted = encrypt(value)
-    row.set_by = principal
-    row.set_at = _now()
+    _set(row, value, principal)
     db.session.commit()
     return row
+
+
+def _replaced(row: StackSecret) -> list[str]:
+    return json.loads(decrypt(row.replaced_encrypted)) if row.replaced_encrypted else []
+
+
+def _set(row: StackSecret, value: str, set_by: str) -> None:
+    before = decrypt(row.value_encrypted) if row.value_encrypted else None
+    if before not in (None, value):
+        row.replaced_encrypted = encrypt(json.dumps(
+            list(dict.fromkeys([*_replaced(row), before]))))
+    row.value_encrypted, row.set_by, row.set_at = encrypt(value), set_by, _now()
 
 
 def secret_values(stack_id: str) -> dict:
     return {row.name: decrypt(row.value_encrypted) for row in db.session.execute(
         db.select(StackSecret).filter_by(stack_id=stack_id)).scalars() if row.value_encrypted}
+
+
+def every_secret_value(stack_id: str) -> list[str]:
+    """What an error must not show: the values, and the ones they replaced."""
+    rows = db.session.execute(db.select(StackSecret).filter_by(stack_id=stack_id)).scalars()
+    return [*secret_values(stack_id).values(), *(value for row in rows
+                                                 for value in _replaced(row))]
 
 
 def replace_secret_values(stack_id: str, values: dict, set_by: str) -> list[str]:
@@ -187,7 +205,7 @@ def replace_secret_values(stack_id: str, values: dict, set_by: str) -> list[str]
         row = rows[name]
         if row.value_encrypted is not None and decrypt(row.value_encrypted) == value:
             continue
-        row.value_encrypted, row.set_by, row.set_at = encrypt(value), set_by, _now()
+        _set(row, value, set_by)
         changed.append(name)
     return changed
 
@@ -304,7 +322,7 @@ def run_operation(operation_id: int) -> str:
                 return dispatcher.run(operation.id, actions=ACTIONS, incus=incus,
                                       extras={"stack": stack.id, "revision": revision,
                                               "secrets": lambda: values},
-                                      settle=settle, secrets=list(values.values()))
+                                      settle=settle, secrets=every_secret_value(stack.id))
         finally:
             db.session.remove()
 

@@ -89,8 +89,7 @@ class _Source:
             return description.read(repository, self.backup, self.recovery_key, _READ_TIMEOUT)
 
     def credentials(self) -> list[str]:
-        settings = targets.stored_settings(self.target)
-        return [str(settings.get(name) or "") for name in targets.secret_fields(self.target.kind)]
+        return targets.credentials(self.target)
 
 
 def _source(backup: Backup) -> _Source:
@@ -448,6 +447,12 @@ def apply_plan(plan_id: str, principal: str) -> Operation:
         plan.status = "stale"
         db.session.commit()
         raise _refuse("Plan is stale", _STALE)
+    refusal = None if clears else _backup_refused(plan)
+    if refusal:
+        plan.status = "stale"
+        db.session.commit()
+        raise _refuse("Plan refused now", "What the plan was made from changed; plan again.",
+                      problems=[f"Not a complete backup: {refusal}"])
     operation = _open_clear(stack, plan, principal) if clears \
         else _open_restore(stack, plan, asked, principal)
     plan.status = "applied"
@@ -477,6 +482,19 @@ def _open_clear(stack: Stack, plan: Plan, principal: str) -> Operation:
     known = db.session.get(Restore, plan.document["restore"])
     return _open("restore-clear", stack.id, known.id if known else None, plan.id,
                  plan.document["actions"], principal)
+
+
+def _backup_refused(plan: Plan) -> str | None:
+    """Why the backup can no longer be read from, when this plan still has to. Its record stays
+    locked until the restore is recorded: retention and a deletion lock it too, and after that
+    they see the restore that needs it (domains/backups/usage.py)."""
+    backup = db.session.execute(
+        db.select(Backup).filter_by(id=plan.document["backup"]["id"]).with_for_update()
+        .execution_options(populate_existing=True)).scalar_one_or_none()
+    if not _phase(plan, IMPORT) and not any(s["state"] == SET
+                                            for s in plan.document["secrets"]):
+        return None
+    return backups.not_restorable(backup) if backup else "its record is gone"
 
 
 def _open_restore(stack: Stack, plan: Plan, asked: Asked, principal: str) -> Operation:
@@ -604,8 +622,7 @@ def _run(operation: Operation) -> str:
     stack = db.session.get(Stack, operation.stack_id)
     restore = db.session.get(Restore, operation.restore_id) if operation.restore_id else None
     plan = db.session.get(Plan, operation.plan_id or restore.plan_id)
-    values = stacks.secret_values(stack.id)
-    hidden = list(values.values())
+    hidden = stacks.every_secret_value(stack.id)
     extras = {
         "stack": stack.id, "restore": plan.document["restore"],
         "revision": plan.revision or stack.applied_revision or stack.latest_revision,

@@ -1,5 +1,5 @@
-import { Operation } from '../../core/api-types';
-import { continuedFromStack, moveOnTo } from './follow';
+import { Operation, OperationKind } from '../../core/api-types';
+import { continuedFromStack, moveOnTo, ofBackups } from './follow';
 
 const op = (changes: Partial<Operation>) => ({ kind: 'restore-import', status: 'completed', next: 8, ...changes }) as Operation;
 
@@ -25,5 +25,12 @@ describe('following a restore', () => {
     expect(continuedFromStack(op({ status: 'failed' }))).toBe(false);
     expect(continuedFromStack(op({ kind: 'restore-clear', next: null }))).toBe(false);
     expect(continuedFromStack(op({ kind: 'apply', next: null }))).toBe(false);
+  });
+});
+
+describe('where an operation belongs', () => {
+  it('is the backups page for what also runs once the stack is gone', () => {
+    const those: OperationKind[] = ['apply', 'delete', 'backup', 'backup-store', 'backup-check', 'backup-prune', 'backup-forget', 'restore-import', 'restore', 'restore-clear'];
+    expect(those.filter((kind) => ofBackups({ kind }))).toEqual(['backup-prune', 'backup-forget']);
   });
 });

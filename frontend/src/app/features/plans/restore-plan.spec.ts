@@ -1,5 +1,5 @@
 import { ClearPlan, RestorePlan } from '../../core/api-types';
-import { effects, isRestoreKind, phases, spoolState } from './restore-plan';
+import { effects, isRestoreKind, phases, readSpool } from './restore-plan';
 
 const action = (summary: string, phase?: string) => ({ action: 'x', target: 'y', summary, timeout: 60, phase });
 
@@ -42,15 +42,15 @@ describe('a restore plan', () => {
     expect(phases(odd).map((p) => p.phase)).toEqual(['swap']);
   });
 
-  it('says whether the space where Incus spools the archives was read', () => {
+  it('gives the space where Incus spools the archives only when it was read: the plan notes say the rest', () => {
     const spool = { member: 'node01', volume: 'corral/spool', needed: 4096, free: 1 << 30, accepted: false };
-    expect(spoolState({ spool })).toBe('known');
+    expect(readSpool({ spool })?.free).toBe(1 << 30);
     // Free space that is 0 was read: it is not the unknown.
-    expect(spoolState({ spool: { ...spool, free: 0 } })).toBe('known');
-    expect(spoolState({ spool: { ...spool, volume: null, free: null, accepted: true } })).toBe('unknown');
+    expect(readSpool({ spool: { ...spool, free: 0 } })?.free).toBe(0);
+    expect(readSpool({ spool: { ...spool, volume: null, free: null, accepted: true } })).toBeNull();
     // A plan that continues with everything imported spools nothing.
-    expect(spoolState({ spool: { ...spool, needed: 0, free: null } })).toBe('none');
-    expect(spoolState({} as unknown as RestorePlan)).toBe('none');
+    expect(readSpool({ spool: { ...spool, needed: 0 } })).toBeNull();
+    expect(readSpool({} as unknown as RestorePlan)).toBeNull();
   });
 
   it('gives a clear plan one list', () => {

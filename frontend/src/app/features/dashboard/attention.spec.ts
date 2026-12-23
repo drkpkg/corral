@@ -1,4 +1,4 @@
-import { IncusWarning, Stack } from '../../core/api-types';
+import { BackupAttentionKind, IncusWarning, Stack } from '../../core/api-types';
 import { NodeRow } from '../../core/cluster.store';
 import { attention } from './attention';
 
@@ -28,6 +28,23 @@ describe('what needs attention', () => {
       'low warning type-1',
       'seen warning type-2',
     ]);
+  });
+
+  it('lists what is wrong with scheduled backups as critical, after the stacks that failed', () => {
+    const backedUp = (name: string, kind: BackupAttentionKind | null) =>
+      ({ ...stack(name, 'active'), backups: { attention: kind && { kind, reason: `${kind} here\noutput` } } }) as Stack;
+    const items = attention(
+      [node('a', 'unknown')],
+      [backedUp('wiki', 'unreadable'), backedUp('shop', 'failed'), backedUp('mail', 'not-started'), backedUp('blog', null),
+        { ...stack('hand', 'active'), backups: null }, stack('web', 'failed')],
+      null,
+    );
+    expect(items.map((item) => `${item.level} ${item.id} ${item.status}`)).toEqual([
+      'critical stack/id-web failed',
+      'critical backup/id-mail not-started', 'critical backup/id-shop failed', 'critical backup/id-wiki unreadable',
+      'unknown node/a unknown',
+    ]);
+    expect(items[1].detail).toBe('not-started here');
   });
 
   it('lists the warnings themselves as unknown when Incus could not be asked', () => {

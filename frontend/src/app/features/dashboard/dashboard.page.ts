@@ -59,6 +59,13 @@ import { AttentionItem, attention } from './attention';
                     <span class="text-meta text-muted">{{ item.status === 'failed' ? t().dashboard.attention.stackFailed : t().dashboard.attention.stackUnknown }}</span>
                   </div>
                 }
+                @case ('backup') {
+                  <corral-status-pill kind="schedule" [status]="item.status" />
+                  <div class="flex min-w-0 flex-col">
+                    <span class="text-small font-medium">{{ t().dashboard.attention.backup }} <a [routerLink]="['/stacks', item.name]" class="font-mono text-accent hover:underline">{{ item.name }}</a></span>
+                    <span class="text-meta text-muted break-words">{{ item.detail }}</span>
+                  </div>
+                }
                 @case ('warnings') {
                   <corral-status-pill status="unknown" />
                   <div class="flex min-w-0 flex-col">

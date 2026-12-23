@@ -12,3 +12,11 @@ export function moveOnTo(operation: Operation, sawOpen: boolean): number | null 
 export function continuedFromStack(operation: Operation): boolean {
   return (operation.kind === 'restore-import' || operation.kind === 'restore') && operation.next == null;
 }
+
+/**
+ * It works on a stack's backups and not on the stack, which may be deleted by then: the weekly
+ * cleanup and the deletion of a backup also run for a stack that is gone.
+ */
+export function ofBackups(operation: Pick<Operation, 'kind'>): boolean {
+  return operation.kind === 'backup-prune' || operation.kind === 'backup-forget';
+}

@@ -65,11 +65,9 @@ def test_the_digest_follows_the_normalized_form_not_the_spelling():
     assert manifest.digest(problems_of(BASE)[0]) == manifest.digest(problems_of(respaced)[0])
 
 
-def test_the_examples_are_valid_or_refused_only_for_what_is_not_built_yet():
-    for path in sorted(EXAMPLES.glob("*.yaml")):
-        _, problems = problems_of(path.read_text())
-        assert all(("PLAN" in message) for _, message in problems), (path.name, problems)
-    assert problems_of((EXAMPLES / "hello.yaml").read_text())[1] == set()
+def test_the_examples_are_valid():
+    found = {path.name: problems_of(path.read_text())[1] for path in EXAMPLES.glob("*.yaml")}
+    assert found and all(problems == set() for problems in found.values()), found
 
 
 def test_the_ingress_template_is_a_valid_manifest():
@@ -196,12 +194,67 @@ def test_derived_names_include_both_slots():
                                          ("instance", "shop-web-a"), ("instance", "shop-web-b")}
 
 
-def test_backups_are_refused_until_their_phase_and_routes_are_not():
-    text = BASE + "  backups: {schedule: '0 3 * * *', target: s3}\n"
-    text = text.replace("      resources: {cpu: 1, memory: 256MiB}\n",
-                        "      resources: {cpu: 1, memory: 256MiB}\n"
-                        "      routes: [{host: 'shop.${cluster.domain}', port: 80}]\n")
-    assert paths_of(text) == {"spec.backups"}
+def test_a_service_with_a_route_is_valid():
+    assert paths_of(BASE.replace("      resources: {cpu: 1, memory: 256MiB}\n",
+                                 "      resources: {cpu: 1, memory: 256MiB}\n"
+                                 "      routes: [{host: 'shop.${cluster.domain}', port: 80}]\n"
+                                 )) == set()
+
+
+# -- backups --------------------------------------------------------------------------------------
+
+def _with_backups(rest, marked=True):
+    text = BASE.replace("pgdata: {size: 2GiB}", "pgdata: {size: 2GiB, backup: true}")
+    return (text if marked else BASE) + f"  backups: {{schedule: '0 3 * * *', target: nas{rest}}}\n"
+
+
+def test_backups_get_their_defaults():
+    normalized, problems = problems_of(_with_backups(", pre: [{service: db, exec: [sync]}]"))
+    assert problems == set()
+    assert normalized["spec"]["backups"] == {
+        "schedule": "0 3 * * *", "target": "nas", "retention": {"daily": 7},
+        "verify": {"schedule": "0 5 * * 0"},
+        "pre": [{"service": "db", "exec": ["sync"], "timeout": "10m"}]}
+    # A retention that is given is what is kept, and nothing is added to it.
+    given = problems_of(_with_backups(", retention: {weekly: 4}"))[0]
+    assert given["spec"]["backups"]["retention"] == {"weekly": 4}
+
+
+@pytest.mark.parametrize("rest, path", [
+    (", verify: {schedule: '0 0 31 2 *'}", "spec.backups.verify.schedule"),
+    (", verify: {schedule: '0 5 * *'}", "spec.backups.verify.schedule"),
+    (", verify: {restore: true}", "spec.backups.verify.restore"),
+    (", verify: {beforeDelete: false}", "spec.backups.verify.beforeDelete"),
+    (", pre: [{service: db, exec: [sync]}, {service: nope, exec: [sync]}]",
+     "spec.backups.pre.1.service"),
+    (", retention: {}", "spec.backups.retention"),
+    (", retention: {daily: 0}", "spec.backups.retention.daily"),
+])
+def test_what_backups_cannot_say(rest, path):
+    assert paths_of(_with_backups(rest)) == {path}
+
+
+def test_verify_restore_can_be_declared_off():
+    assert paths_of(_with_backups(", verify: {restore: false}")) == set()
+
+
+@pytest.mark.parametrize("schedule", ["0 0 31 2 *", "61 * * * *", "@daily", "0 3 * * mon"])
+def test_a_schedule_has_to_be_one(schedule):
+    text = _with_backups("").replace("'0 3 * * *'", f"'{schedule}'")
+    assert paths_of(text) == {"spec.backups.schedule"}
+
+
+def test_backups_need_a_marked_volume():
+    assert paths_of(_with_backups("", marked=False)) == {"spec.backups"}
+
+
+def test_what_an_instance_is_made_from_leaves_out_backups_and_the_description():
+    plain, backed = problems_of(BASE)[0], problems_of(_with_backups(""))[0]
+    assert manifest.digest(plain) != manifest.digest(backed)
+    assert manifest.built(plain) == manifest.built(backed)
+    assert "backups" in backed["spec"]
+    other = problems_of(BASE.replace("nginx:1.27", "nginx:1.28"))[0]
+    assert manifest.built(plain) != manifest.built(other)
 
 
 # -- interpolation --------------------------------------------------------------------------------

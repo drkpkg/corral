@@ -1,10 +1,13 @@
 """What every kind of backup target has to do (ADR 0020), over real servers."""
 
 import ftplib
+import os
+import time
+from types import SimpleNamespace
 
 import pytest
 
-from domains.backups.port import Entry, MissingFile, TargetError
+from domains.backups.port import Entry, MissingFile, Swept, TargetError
 from domains.backups.targets import check
 from infrastructure.targets import KINDS, ftp, open_target
 from tests.infrastructure.targets import servers
@@ -109,7 +112,95 @@ def test_a_path_cannot_leave_the_prefix(target, path):
         target.put(path, b"x")
 
 
+def test_a_sweep_takes_only_what_a_cut_upload_left(target, ftp_root):
+    for path in ("data/ab/file", "config", "index/part", "a.part.d/file"):
+        target.put(path, path.encode())
+    assert target.sweep(3600, 60) == Swept(removed=0, kept=0)
+    assert sorted(e.path for e in target.list("data")) == ["data/ab/file"]
+    for path in ("data/ab/file", "config", "index/part", "a.part.d/file"):
+        assert target.get(path) == path.encode()
+    with pytest.raises(MissingFile):
+        target.size("corral-clock")
+
+
 # -- FTP ---------------------------------------------------------------------------------
+
+@pytest.fixture(params=[True, False], ids=["mlsd", "no mlsd"])
+def swept(request, ftp_root):
+    """An FTP target, and a way to leave a file of a certain age on it."""
+    server = servers.Ftp(ftp_root, mlsd=request.param)
+    target = ftp.FtpTarget(server.settings(), "nas/corral")
+    target.put("data/ab/file", b"x")
+
+    def leave(path, age):
+        file = ftp_root / "nas" / "corral" / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"half")
+        os.utime(file, (time.time() - age, time.time() - age))
+        return file
+    yield target, leave, server
+    target.close()
+    server.stop()
+
+
+def test_an_old_unfinished_upload_is_removed_and_a_new_one_is_not(swept, ftp_root):
+    target, leave, _ = swept
+    old, new = leave("data/ab/one.part", 7200), leave("data/cd/two.part", 3000)
+    whole = leave("data/ab/three", 7200)
+    outside = leave("../other/data/four.part", 7200)
+    assert target.sweep(3600, 60) == Swept(removed=1, kept=1)
+    assert not old.exists() and new.exists() and whole.exists() and outside.exists()
+    assert not list(ftp_root.rglob("corral-clock*"))
+
+
+def test_the_age_is_by_the_servers_clock(swept, monkeypatch):
+    """vsftpd answers in its local time. Beside corral's, a file of now would be hours old."""
+    target, leave, server = swept
+    monkeypatch.setenv("TZ", "America/La_Paz")
+    time.tzset()
+    try:
+        server.handler.use_gmt_times = False
+        old, new = leave("data/one.part", 7200), leave("data/two.part", 60)
+        assert target.sweep(3600, 60) == Swept(removed=1, kept=1)
+        assert not old.exists() and new.exists()
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_what_has_no_known_age_stays(swept):
+    target, leave, server = swept
+    file = leave("data/one.part", 7200)
+    server.handler.proto_cmds = {name: value for name, value in server.handler.proto_cmds.items()
+                                 if name != "MDTM"}
+    assert target.sweep(3600, 60) == Swept(removed=0, kept=1) and file.exists()
+
+
+def test_a_sweep_ends_at_its_time_limit(swept):
+    """A server can answer each command in time, and there are some 260 folders to list."""
+    target, leave, _ = swept
+    with pytest.raises(TargetError, match="time limit"):
+        target.sweep(3600, -1)                  # with nothing to remove, too
+    file = leave("data/one.part", 7200)
+    with pytest.raises(TargetError, match="time limit"):
+        target.sweep(3600, -1)
+    assert file.exists() and target.sweep(3600, 60).removed == 1
+
+
+def test_a_sweep_ends_while_it_asks_for_the_age_of_each_file(swept, monkeypatch):
+    target, leave, _ = swept
+    files = [leave(f"data/{number}.part", 7200) for number in range(5)]
+    now, asks = [0.0], target._modified
+
+    def slow(*args):
+        now[0] += 20
+        return asks(*args)
+    monkeypatch.setattr(ftp, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(target, "_modified", slow)
+    with pytest.raises(TargetError, match="time limit"):
+        target.sweep(3600, 50)
+    assert len([file for file in files if file.exists()]) == 3
+
 
 def test_ftps_resumes_the_session_on_the_data_channel(tmp_path, ftp_root):
     certfile, pem = servers.certificate(tmp_path)

@@ -250,28 +250,58 @@ export interface Volume {
   backup?: boolean;
 }
 export interface Backups {
+  /**
+   * Five fields: minute, hour, day of the month, month, day of the week (0 and 7 are Sunday), with *, lists, ranges and steps, in the time zone of corral's host.
+   */
   schedule: string;
   /**
-   * A backup target declared on the cluster.
+   * The name of a backup target declared on the cluster.
    */
   target: string;
+  /**
+   * How many days, weeks and months keep their newest scheduled backup. A key left out keeps none (ADR 0020).
+   */
   retention?: {
     daily?: number;
     weekly?: number;
     monthly?: number;
   };
+  /**
+   * Commands run in order before the volumes are frozen. One that fails, fails the backup.
+   *
+   * @maxItems 10
+   */
   pre?: {
     /**
      * A service, volume or secret name: at most 20 characters, so derived names stay valid host names.
      */
     service: string;
     /**
+     * Passed as written: ${...} is the instance's shell's, not corral's.
+     *
      * @minItems 1
      */
     exec: [string, ...string[]];
+    /**
+     * The command is ended when it takes longer.
+     */
+    timeout?: string;
   }[];
+  /**
+   * When the newest backup is read back and compared with what was stored.
+   */
   verify?: {
+    /**
+     * Five fields: minute, hour, day of the month, month, day of the week (0 and 7 are Sunday), with *, lists, ranges and steps, in the time zone of corral's host.
+     */
+    schedule?: string;
+    /**
+     * Also restore it to a copy of the stack. Not built yet (ADR 0020, step 5).
+     */
     restore?: boolean;
-    probe?: 'ready';
+    /**
+     * Take a last backup before the stack is deleted. Not built yet (ADR 0020, step 5).
+     */
+    beforeDelete?: boolean;
   };
 }

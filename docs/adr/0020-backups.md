@@ -10,7 +10,7 @@ the verification schedule configurable. What is built is under "Build order".
 ## Context
 
 The manifest already has `backups` (schedule, target, retention, `pre`, `verify`) and
-`volumes.<name>.backup`, and until this is built a manifest with `backups` is refused
+`volumes.<name>.backup`, and until step 4 a manifest with `backups` was refused
 (`docs/manifest.md`). The operator asked for S3 and FTP targets, with FTPS as the default and plain
 FTP only on request (2026-12-23).
 
@@ -211,24 +211,23 @@ lists FTP among its backends.
    page. Built on 2026-12-23.
 2. The engine and backup by hand, up to `readable`. Built on 2026-12-23 ("As built: step 2").
 3. Restore into the same stack and into another. Built on 2026-12-23 ("As built: step 3").
-4. Schedule and retention.
+4. Schedule, `pre` and retention. Built on 2026-12-23 ("As built: step 4").
 5. Verification by restore, then the backup before a delete.
 
-A manifest with `backups` is accepted from step 4. `verify.restore` is refused until step 5.
+A manifest with `backups` is accepted since step 4. `verify.restore` and `verify.beforeDelete` are
+refused until step 5.
 
 To measure before step 5: an ACL that isolates the copy while its probes still work.
 
 ## As built: step 2
 
-- `BackupEngine` has `store` and `read`. Forget and prune come with retention (step 4).
+- `BackupEngine` has `store` and `read`. Step 4 added `snapshots`, `forget` and `prune`.
 - restic runs with `--no-cache`, so what it reads back comes from the target. Its environment has
   only `PATH`, the repository's address and the password: corral's own holds the key of every
   stored credential. Its REST server is `backend/infrastructure/restic_server.py`, on a socket in
   a directory only corral can enter. It ends the command after six failed requests in a row,
   because restic alone would retry for 15 minutes.
 - A repository is at `<prefix>/<stack name>-<first 8 of the stack's id>`.
-- A backup by hand runs no `pre` command: those are declared under `backups`, which a manifest may
-  carry from step 4.
 - The three operation kinds are `backup` (holds the stack), `backup-store` and `backup-check`. The
   second is created in the transaction that completes the first, so a worker that dies between
   them leaves an operation to resume. Neither changes the stack's status.
@@ -245,8 +244,8 @@ To measure before step 5: an ACL that isolates the copy while its probes still w
 - `corral-worker-long.service` runs the `long` queue. A stop gives the worker 20 s and then kills
   it with restic; the next start resumes the step. Measured in the lab: the backup was stored 58 s
   after the kill.
-- An upload cut by a kill leaves a `.part` file on an FTP target. Listings skip it. Removing old
-  ones belongs to the prune of step 4, with the snapshots that no description names.
+- An upload cut by a kill leaves a `.part` file on an FTP target. Listings skip it, and the weekly
+  prune removes the old ones (step 4).
 - The Incus extensions these calls need are in the required list: `custom_volume_backup`,
   `direct_backup`, `backup_compression_algorithm`, `storage_api_volume_snapshots` and
   `storage_api_local_volume_handling`.
@@ -352,3 +351,108 @@ To measure before step 5: an ACL that isolates the copy while its probes still w
   `ready`.
 - The required extensions gain `backup_override_name` and `storage_api_volume_rename`.
 - Not built: swapping a replaced volume back.
+
+## As built: step 4
+
+The measurements are in `lab/README.md`, "Schedule, `pre` and prune for backups" and "Scheduled
+backups in use".
+
+The schedule:
+
+- `corral-worker.service` keeps it, in a thread that takes a turn every 20 s
+  (`domains/backups/clock.py`). The other worker cannot: one job can take it hours, and its stop is
+  a kill.
+- Each due time of a stack's backup, check or prune is a row of `backup_run`. A stack and kind have
+  one `waiting` row, for the next due time or for one that has come and could not start. A turn that
+  is cut, or a second clock, starts nothing twice.
+- A run that cannot start yet waits in its row with the reason, and never in the queue, because a
+  queued backup already holds its stack against an apply. While any operation of the `long` queue is
+  open, the clock starts nothing.
+- What needs somebody to act (a target that was deleted, a volume that is missing, a recovery key
+  that was not downloaded) is `refused`, and is tried again every minute. A run that is still waiting
+  when its next due time comes is `missed`, with its last reason.
+- After downtime a run moves to its last due time. The runs in between leave no row. A schedule
+  counts from the first turn after its apply: if the worker stops before that turn, the times that
+  pass meanwhile are not made up.
+- Each turn first puts back in the queue any open `long` operation that no worker holds and that is
+  not queued. A killed worker can leave one, and nothing would start while it stays open.
+- The time zone is read from `/etc/localtime` on each turn, because a process keeps the zone it
+  started with. A local time that the clocks repeat is run once, and one that they skip is run the
+  same distance later: 02:30 becomes 03:30.
+- The prune is on Sundays at 04:00, for every stack that has backups, deleted ones included.
+- A stack asks for attention when its last scheduled backup failed or was missed, when one that was
+  due 10 minutes ago is refused or nobody has tried it, and when its newest check did not pass.
+
+`pre`:
+
+- Its commands run in every backup of a stack that declares them, by hand too.
+- Incus cannot cancel an exec, and the command outlives corral's wait for it. So it runs under the
+  instance's own `timeout -k 10 <limit>`, which the image has to have. busybox's `timeout` leaves the
+  command's children running.
+- When Incus has forgotten how a command ended, its exit code is lost. A resumed step runs the
+  command again, which can overlap the first run. If the second end is lost too, the backup stops as
+  `unknown` and freezes nothing.
+- What it prints goes to the instance's root volume, and corral deletes it afterwards. An error keeps
+  the last 1,800 characters of each stream, with the stack's secrets hidden. A dump belongs in a file
+  on a volume that is backed up.
+- A command can print a password the stack had before, from an old dump or config file. So corral
+  keeps the replaced values of a secret, encrypted, and hides them too. Values replaced before this
+  version are not known.
+
+Before a backup copies anything, it removes what an earlier one left and then asks again whether the
+pool has room. A backup refused for room is still opened when there is something to remove.
+
+Checks and missing repositories:
+
+- A check lowers a backup's level only when restic answers that its data is damaged or gone. When the
+  target cannot be read, the check ends `unknown` and the level stays.
+- Where corral has complete backups and the repository is not there, a backup, a retention, a prune
+  or a delete fails and says so. corral starts no new repository in its place, because that would
+  hide the loss. If it was removed on purpose, deleting the target clears its records.
+
+Retention:
+
+- It is the last step of a backup whose target is the one the manifest names. The backups on a former
+  target stay until an admin deletes them.
+- A backup taken by hand is neither counted nor deleted. The newest backup of all is kept, and so is
+  the newest of the highest level reached. No backup is `verified` before step 5, so today that is the
+  newest `readable` one.
+- A day, a week (from Monday) or a month belongs to the time a backup was due, in the host's zone.
+- A backup becomes `deleting`, its snapshots are forgotten, and then its record is deleted. A cut or
+  an error leaves it `deleting`, with the reason, and the next retention or prune goes on with it.
+  Nothing restores from it meanwhile.
+- Snapshots are forgotten by the backup's tag. A step that was killed and run again stored its volume
+  twice, and the record names only the second.
+- "Newest" goes by when a backup was taken. One taken while the host's clock was ahead stays the
+  newest until that time comes.
+- Retention leaves a backup alone while a restore reads it, and while an unfinished restore would be
+  continued from it. An admin's delete is refused only in the first case. Retention, a delete and a
+  restore each lock the backup's record before they decide.
+
+The weekly prune:
+
+- For each target the stack has backups on, it forgets the snapshots that no backup names, runs
+  restic's prune, and removes the `.part` files that are over a day old. A snapshot set that is
+  complete on the target and has no record in corral is kept, because corral's database may be an old
+  copy.
+- The age of a `.part` is measured against a file written at that moment on the same server, because
+  vsftpd can answer in its own local time.
+- Its last step deletes the records: those of the backups whose deletion it finished, and those of
+  the scheduled backups that failed over 30 days ago. When an earlier step fails they stay, and the
+  next prune visits the same target.
+- It waits while a restore, into this stack or another, reads one of the stack's backups.
+- A killed prune leaves an exclusive lock, so each restic command that changes the repository comes
+  after an `unlock`, which removes the locks of dead processes of this host. `dump` and `snapshots`
+  take no lock, and a restore can be planned during a prune.
+- A repository with damage is not pruned. That is a failed prune, and the check is what says which
+  backup is affected.
+
+An admin deletes a backup with `DELETE /backups/<id>`. The last one on a target also prunes the
+repository and removes its `.part` files of any age, because no weekly prune would visit it again.
+
+A plan that changes only `backups`, `volumes.<name>.backup` or the description has no actions.
+Applying it changes what the schedule does. The instances keep the number of the revision they were
+made from, and a later plan compares the two manifests.
+
+Covered by tests and not tried in the lab: a target that goes down during a check, a missing
+repository, and a change of the host's clock.

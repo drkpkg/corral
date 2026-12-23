@@ -123,6 +123,9 @@ import { kindLabel, location } from './targets';
     <corral-dialog [heading]="t().backups.deleteHeading(deleting()?.name ?? '')" [open]="!!deleting()" [busy]="removing()" (closed)="deleting.set(null)">
       @if (deleting(); as target) {
         <p class="text-small">{{ t().backups.deleteExplain }}</p>
+        @if (target.used_by.length) {
+          <corral-alert tone="warning">{{ t().backups.deleteUsed(target.used_by.join(', ')) }}</corral-alert>
+        }
         <form ngNativeValidate class="flex flex-col gap-4" (ngSubmit)="remove(target)">
           <corral-field [label]="t().common.typeToConfirm(target.name)" controlId="delete-target">
             <input corralControl id="delete-target" name="confirm" class="font-mono" autocomplete="off" [(ngModel)]="confirmation" />

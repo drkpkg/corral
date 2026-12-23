@@ -3,10 +3,13 @@ Stacks end to end against a simulated Incus (PLAN 2.2 to 2.5): revisions, secret
 the operation's steps, what it leaves in Incus, failures, and delete. Jobs run inline.
 """
 
+import copy
 import json
+from datetime import UTC, datetime
 
 import pytest
 
+from domains.backups.models import RecoveryKey, Target
 from domains.operations import runner
 from domains.operations.models import Operation, OperationStep
 from domains.stacks import actions, service
@@ -453,6 +456,88 @@ def test_what_a_restore_kept_is_no_plans_business(put, plan, apply, sim):
     apply(plan()["id"])
     _of_a_restore(sim, "corral-replaced-aaaaaaaa-0", replaced="aaaaaaaa-0000")
     assert plan()["actions"] == []
+
+
+# -- a change that touches nothing in Incus -------------------------------------------------------
+
+BACKED = MANIFEST.replace("pgdata: {size: 2GiB}", "pgdata: {size: 2GiB, backup: true}") + (
+    "  backups:\n    schedule: '0 3 * * *'\n    target: nas\n"
+    "    pre: [{service: db, exec: [sh, -c, 'pg_dump shop > /var/lib/postgresql/data/dump']}]\n")
+
+
+@pytest.fixture
+def nas(stacks_app):
+    with stacks_app.app_context():
+        db.session.add_all([
+            Target(name="nas", kind="ftp", prefix="corral", settings_encrypted="",
+                   created_by="test"),
+            RecoveryKey(key_encrypted="", downloaded_at=datetime.now(UTC))])
+        db.session.commit()
+
+
+def test_backups_are_added_to_an_applied_stack_without_an_update(api, put, plan, apply, sim,
+                                                                 stacks_app, nas):
+    put()
+    apply(plan()["id"])
+    before = copy.deepcopy(sim.instances)
+    assert put(BACKED).status_code == 201
+    document = plan()
+    assert document["actions"] == []
+    assert document["notes"] == [
+        "backups: `0 3 * * *` to nas, keeps daily 7, reads the newest back `0 5 * * 0`, volumes "
+        "pgdata",
+        "backups: pre runs in db: sh -c 'pg_dump shop > /var/lib/postgresql/data/dump' (at most "
+        "10m)"]
+    operation = apply(document["id"])
+    assert operation["status"] == "completed" and operation["steps"] == []
+    assert _stack(stacks_app).applied_revision == 2
+    assert copy.deepcopy(sim.instances) == before
+    # The instances still name revision 1, and the next plan finds nothing to do either.
+    put(BACKED.replace("0 3 * * *", "0 4 * * *").replace("target: nas", "target: nas\n"
+                                                         "    retention: {daily: 2, monthly: 1}"))
+    again = plan()
+    assert again["actions"] == [] and again["notes"][2] == (
+        "backups were: `0 3 * * *` to nas, keeps daily 7, reads the newest back `0 5 * * 0`, "
+        "volumes pgdata")
+    apply(again["id"])
+    put(MANIFEST)
+    (note,) = plan()["notes"]
+    assert "no backup is taken on a schedule any more" in note
+
+
+def test_backups_with_another_change_are_still_an_update(put, plan, apply, nas):
+    put()
+    apply(plan()["id"])
+    put(BACKED.replace("POSTGRES_DB: shop", "POSTGRES_DB: other"))
+    assert any("phase 3" in p for p in plan(expect=409)["problems"])
+
+
+def test_a_key_that_is_no_revision_is_not_the_same_revision(put, plan, apply, sim, nas):
+    """Anybody with access to Incus may write the key."""
+    put()
+    apply(plan()["id"])
+    sim.instance("shop-db")["config"]["user.corral.revision"] = "1 or so"
+    put(BACKED)
+    assert any("phase 3" in p for p in plan(expect=409)["problems"])
+
+
+def test_backups_need_a_target_and_the_recovery_key_downloaded(put, plan, apply, nas,
+                                                               stacks_app):
+    put(BACKED.replace("target: nas", "target: s3"))
+    assert plan(expect=409)["problems"] == ["spec.backups.target: no backup target 's3'"]
+    with stacks_app.app_context():
+        db.session.execute(db.update(RecoveryKey).values(downloaded_at=None))
+        db.session.commit()
+    put(BACKED)
+    (problem,) = plan(expect=409)["problems"]
+    assert problem.startswith("spec.backups: the recovery key was not downloaded yet")
+
+
+def test_a_delete_plan_says_that_no_last_backup_is_taken(put, plan, apply, nas):
+    put(BACKED)
+    apply(plan()["id"])
+    (note,) = plan(kind="delete")["notes"]
+    assert "no last backup" in note and "nas" in note
 
 
 def test_delete_destroys_everything_and_frees_the_name(api, put, plan, apply, sim, stacks_app):

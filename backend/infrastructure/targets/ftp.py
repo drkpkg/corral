@@ -3,13 +3,18 @@
 import contextlib
 import ftplib
 import io
+import math
 import ssl
 import threading
+import time
 from collections.abc import Iterator
+from datetime import datetime
 
-from domains.backups.port import Entry, Field, MissingFile, TargetError, clean_path
+from domains.backups.port import Entry, Field, MissingFile, Swept, TargetError, clean_path
 
 _TIMEOUT = 30
+_PART = ".part"                     # what a file is called until all of it is there
+_CLOCK = "corral-clock"             # written and removed by `sweep`, to learn the server's time
 _LOGIN = (Field("host"), Field("port", type="number", required=False, default=21),
           Field("user"), Field("password", secret=True))
 
@@ -24,6 +29,11 @@ class _ResumingTls(ftplib.FTP_TLS):
             connection = self.context.wrap_socket(connection, server_hostname=self.host,
                                                   session=self.sock.session)
         return connection, size
+
+
+def _in_time(deadline: float) -> None:
+    if time.monotonic() > deadline:
+        raise TargetError("it took longer than its time limit")
 
 
 class FtpTarget:
@@ -103,7 +113,7 @@ class FtpTarget:
 
     def put(self, path: str, data: bytes) -> None:
         full = self._full(path)
-        part = f"{full}.part"
+        part = f"{full}{_PART}"
 
         def action(ftp):
             self._make_directories(ftp, full)
@@ -198,19 +208,57 @@ class FtpTarget:
     def _names(self, ftp, directory: str) -> set[str]:
         return {name for name, _, _ in self._entries(ftp, directory)}
 
+    def _walk(self, ftp, directory: str,
+              deadline: float = math.inf) -> Iterator[tuple[str, int]]:
+        """(full path, size) of every file under it, the unfinished ones too."""
+        pending = [directory]
+        while pending:
+            current = pending.pop()
+            _in_time(deadline)
+            for name, is_directory, size in self._entries(ftp, current):
+                full = f"{current}/{name}"
+                if is_directory:
+                    pending.append(full)
+                else:
+                    yield full, size
+
     def list(self, directory: str) -> Iterator[Entry]:
         def action(ftp):
-            found, pending = [], [self._full(directory)]
-            while pending:
-                current = pending.pop()
-                for name, is_directory, size in self._entries(ftp, current):
-                    full = f"{current}/{name}"
-                    if is_directory:
-                        pending.append(full)
-                    elif not name.endswith(".part"):
-                        found.append(Entry(full.removeprefix(f"{self._prefix}/"), size))
-            return found
+            return [Entry(full.removeprefix(f"{self._prefix}/"), size)
+                    for full, size in self._walk(ftp, self._full(directory))
+                    if not full.endswith(_PART)]
         yield from self._run(f"list {directory}", action)
+
+    def _modified(self, ftp, full: str) -> datetime | None:
+        """When the server says it was written. Which zone that is in is not known: vsftpd may
+        answer in local time (lab/README.md), so two answers are compared with each other."""
+        try:
+            stamp = ftp.sendcmd(f"MDTM {full}").split()[-1]
+            return datetime.strptime(stamp.partition(".")[0], "%Y%m%d%H%M%S")
+        except (ftplib.error_perm, ValueError):
+            return None
+
+    def sweep(self, older_than: float, timeout: float) -> Swept:
+        deadline = time.monotonic() + timeout
+        self.put(_CLOCK, b"")
+
+        def action(ftp):
+            now, removed, kept = self._modified(ftp, self._full(_CLOCK)), 0, 0
+            for full in [f for f, _ in self._walk(ftp, self._prefix, deadline)
+                         if f.endswith(_PART)]:
+                _in_time(deadline)
+                written = self._modified(ftp, full)
+                if now is None or written is None \
+                        or (now - written).total_seconds() <= older_than:
+                    kept += 1
+                    continue
+                ftp.delete(full)
+                removed += 1
+            return Swept(removed, kept)
+        try:
+            return self._run("sweep", action)
+        finally:
+            self.delete(_CLOCK)
 
     def delete(self, path: str) -> None:
         def action(ftp):

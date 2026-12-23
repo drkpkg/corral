@@ -3,7 +3,7 @@
 from flask import g, jsonify, request
 
 from api import api_v1
-from domains.backups import restore, restore_view, service, targets
+from domains.backups import restore, restore_view, service, targets, upkeep
 from domains.stacks import service as stacks
 from shared.auth import require_role
 from shared.problem_details import ProblemDetailError
@@ -62,7 +62,7 @@ def download_backup_recovery_key():
 @api_v1.get("/backups")
 @require_role("viewer")
 def list_backups():
-    return jsonify({"backups": service.every()})
+    return jsonify(service.every())
 
 
 @api_v1.get("/stacks/<name>/backups")
@@ -81,6 +81,12 @@ def take_backup(name):
 @require_role("operator")
 def check_backup(backup_id):
     return jsonify(service.check(backup_id, g.principal.name)), 202
+
+
+@api_v1.delete("/backups/<backup_id>")
+@require_role("admin")
+def delete_backup(backup_id):
+    return jsonify(upkeep.delete(backup_id, g.principal.name)), 202
 
 
 # -- restores -------------------------------------------------------------------------------------

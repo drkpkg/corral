@@ -50,7 +50,7 @@ import { RestorePlanComponent } from './restore-plan.component';
       } @else if (stackPlan(); as p) {
         <corral-card [heading]="t().plans.actions" [padded]="false" class="mb-4">
           @if (p.actions.length === 0) {
-            <p class="px-5 py-4 text-small text-ink-soft">{{ t().plans.noChanges }}</p>
+            <p class="px-5 py-4 text-small text-ink-soft">{{ noActions() }}</p>
           } @else {
             <ol class="divide-y divide-line">
               @for (action of p.actions; track $index) {
@@ -189,6 +189,16 @@ export class PlanPage {
       return t().plans.stale;
     }
     return plan.continues ? t().plans.restore.staleContinued : t().plans.restore.stale;
+  });
+
+  /**
+   * Why a plan has no action. A revision that only changes `backups` makes nothing in Incus and
+   * still has to be applied: its notes say what it changes.
+   */
+  protected readonly noActions = computed(() => {
+    const plan = this.stackPlan();
+    const changes = plan?.kind === 'apply' && plan.notes.length > 0 && plan.revision !== plan.from_revision;
+    return changes ? t().plans.onlyNotes(plan.revision ?? '—') : t().plans.noChanges;
   });
 
   protected readonly booksLine = computed(() =>

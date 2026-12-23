@@ -85,6 +85,13 @@ def _size(amount: int) -> str:
     return f"{amount}B"
 
 
+def _only_notes(plan: dict) -> bool:
+    """A new revision that changes nothing in Incus and says what it does change, such as the
+    schedule of its backups. It counts once it is applied."""
+    return bool(plan["kind"] == "apply" and not plan["actions"] and plan.get("notes")
+                and plan.get("revision") != plan.get("from_revision"))
+
+
 def print_plan(plan: dict) -> None:
     revision = plan.get("revision")
     origin = plan.get("from_revision")
@@ -96,7 +103,9 @@ def print_plan(plan: dict) -> None:
         head = f"stack {plan['stack']} · revision {origin} → {revision}"
     print(f"{head} · member {plan.get('member') or '-'} · plan {plan['id']}")
     print()
-    if not plan["actions"]:
+    if _only_notes(plan):
+        print("  nothing changes in Incus; the notes say what this revision changes")
+    elif not plan["actions"]:
         print("  nothing to do: Incus already matches")
     for action in plan["actions"]:
         print(f"  {action['summary']}")
@@ -149,8 +158,9 @@ def cmd_plan(args) -> int:
         if plan["actions"] or kind == "delete":
             print(f"read it, then: corral apply {plan['id']}")
         else:
-            print(f"apply it to record revision {plan.get('revision')} as applied: "
-                  f"corral apply {plan['id']}")
+            what = "put revision {} into effect" if _only_notes(plan) \
+                else "record revision {} as applied"
+            print(f"apply it to {what.format(plan.get('revision'))}: corral apply {plan['id']}")
         return 0
     return run(args, action)
 

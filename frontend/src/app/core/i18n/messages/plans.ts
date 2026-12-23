@@ -14,6 +14,8 @@ export const es = {
   revisionNew: (revision: number | null) => `${revision} (nuevo)`,
   actions: 'Acciones',
   noChanges: 'Sin cambios: Incus ya coincide con esta revisión.',
+  onlyNotes: (revision: number | string) =>
+    `Nada cambia en Incus. Al aplicar el plan entra en vigor la revisión ${revision}, con lo que dicen las notas.`,
   upTo: (seconds: number) => `hasta ${seconds} s`,
   route: 'Ruta',
   books: (line: string) => `Reserva: ${line}`,
@@ -79,8 +81,6 @@ export const es = {
       `Reserva ${needed} en ${pool} de ${member}, que tiene ${free} libres.`,
     spool: (needed: string, volume: string, member: string, free: string) =>
       `Antes de extraer cada archivo, Incus lo guarda entero en ${volume} de ${member}: hasta ${needed}, y quedan ${free} libres.`,
-    spoolUnknown: (needed: string, member: string) =>
-      `Antes de extraer cada archivo, Incus lo guarda entero en ${member}: hasta ${needed}. No se conoce el espacio libre allí, y el plan se pidió sin ese dato.`,
     whileRunning: 'Con el stack en marcha',
     whileStopped: 'Con los servicios detenidos',
     afterImport: 'Después de importar',
@@ -128,6 +128,8 @@ export const en: typeof es = {
   revisionNew: (revision) => `${revision} (new)`,
   actions: 'Actions',
   noChanges: 'No changes: Incus already matches this revision.',
+  onlyNotes: (revision) =>
+    `Nothing changes in Incus. Applying the plan puts revision ${revision} into effect, with what the notes say.`,
   upTo: (seconds) => `up to ${seconds} s`,
   route: 'Route',
   books: (line) => `Reserves: ${line}`,
@@ -192,8 +194,6 @@ export const en: typeof es = {
     space: (needed, pool, member, free) => `Reserves ${needed} on ${pool} of ${member}, which has ${free} free.`,
     spool: (needed, volume, member, free) =>
       `Before it extracts an archive, Incus writes it whole to ${volume} on ${member}: up to ${needed}, with ${free} free.`,
-    spoolUnknown: (needed, member) =>
-      `Before it extracts an archive, Incus writes it whole on ${member}: up to ${needed}. The free space there is not known, and the plan was asked for without it.`,
     whileRunning: 'While the stack runs',
     whileStopped: 'With the services stopped',
     afterImport: 'After the import',

@@ -221,6 +221,8 @@ export interface Stack {
   routes?: Route[];
   /** In the list only: the applied revision's services, for the map (docs/design.md, "Mapa"). */
   services?: StackService[];
+  /** In the list only. null: its applied revision declares no `backups`. */
+  backups?: StackBackupState | null;
 }
 
 export interface StackService {
@@ -284,10 +286,11 @@ export interface OperationStep {
 /**
  * `backup` freezes the volumes, `backup-store` sends them. `restore-import` reads a backup's
  * volumes into new ones while the stack runs, `restore` puts them in place with the services
- * stopped, and `restore-clear` deletes what a restore kept or left (ADR 0020).
+ * stopped, and `restore-clear` deletes what a restore kept or left. `backup-prune` is the weekly
+ * cleanup of a stack's backups, and `backup-forget` deletes one (ADR 0020).
  */
 export type OperationKind =
-  | 'apply' | 'delete' | 'backup' | 'backup-store' | 'backup-check'
+  | 'apply' | 'delete' | 'backup' | 'backup-store' | 'backup-check' | 'backup-prune' | 'backup-forget'
   | 'restore-import' | 'restore' | 'restore-clear';
 
 export interface Operation {
@@ -739,6 +742,8 @@ export interface BackupTarget {
   check_error: string | null;
   created_by: string;
   created_at: string;
+  /** The stacks whose applied manifest names it as the target of their backups. */
+  used_by: string[];
 }
 
 export interface RecoveryKeyState {
@@ -767,7 +772,7 @@ export interface Backup {
   target: string;
   encrypted: boolean;
   /** `stored`: all of it is on the target. `readable`: corral read it all back and it matched. */
-  status: 'running' | 'stored' | 'readable' | 'failed' | 'unknown';
+  status: 'running' | 'stored' | 'readable' | 'failed' | 'unknown' | 'deleting';
   revision: number;
   /** It has its description, and is stored or readable. */
   restorable: boolean;
@@ -777,19 +782,72 @@ export interface Backup {
   bytes_read: number | null;
   /** What was sent after deduplication. */
   bytes_added: number | null;
+  /**
+   * It can have several lines, the output of a `pre` command. On a stored backup it is a later
+   * step's failure, and the backup is complete.
+   */
   error: string | null;
   check_error: string | null;
   readable_at: string | null;
   /** It is being read back now. Its status stays what it was until that ends. */
   checking: boolean;
+  /** When it was due. null: taken by hand. */
+  scheduled_for: string | null;
+  /** Its stack is gone, so there is no page to link to. */
+  stack_deleted: boolean;
+  /** An admin may ask for its deletion now. True on a `deleting` one whose deletion failed. */
+  deletable: boolean;
   created_by: string;
   created_at: string;
   finished_at: string | null;
   operation: number | null;
 }
 
+/** A scheduled run that ended. `missed`: it never started. */
+export interface ScheduledRun {
+  due_at: string;
+  status: 'completed' | 'failed' | 'missed';
+  reason: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  operation: number | null;
+  backup: string | null;
+}
+
+/** `not-started`: the run did not start. `unreadable`: the last check could not confirm the backup. */
+export type BackupAttentionKind = 'failed' | 'not-started' | 'unreadable';
+
+/** How a stack's scheduled backups are going. */
+export interface StackBackupState {
+  /** Five cron fields, in `time_zone`. */
+  schedule: string;
+  target: string;
+  /** The IANA zone of corral's host. */
+  time_zone: string;
+  next_at: string | null;
+  running: { due_at: string; operation: number } | null;
+  /** Due and not started. `refused` false: it waits for another operation, which is no fault. */
+  waiting: { due_at: string; reason: string | null; refused: boolean; operation: number | null } | null;
+  last: ScheduledRun | null;
+  attention: { kind: BackupAttentionKind; reason: string; at: string; operation: number | null } | null;
+}
+
+export interface StackSchedule extends StackBackupState {
+  /** A key left out keeps none. */
+  retention: { daily?: number; weekly?: number; monthly?: number };
+  pre: { service: string; exec: string[]; timeout: string }[];
+  check: { schedule: string; next_at: string | null; last: ScheduledRun | null };
+  prune: { next_at: string | null; last: ScheduledRun | null };
+}
+
 export interface BackupsView {
   backups: Backup[];
+  /** Every stack's list only. One stack's has it in `schedule`. */
+  time_zone?: string;
+  /** One stack's list only. null: it is backed up by hand only. */
+  schedule?: StackSchedule | null;
+  /** One stack's list only: its last scheduled backups that ended, newest first. */
+  runs?: ScheduledRun[];
   /** One stack's list only: the volumes its applied revision marks `backup: true`. */
   volumes?: string[];
 }

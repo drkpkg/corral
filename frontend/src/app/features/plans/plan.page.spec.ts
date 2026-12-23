@@ -4,6 +4,7 @@ import { Router, provideRouter } from '@angular/router';
 import { Plan } from '../../core/api-types';
 import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
+import { setLang } from '../../core/i18n';
 import { PlanPage } from './plan.page';
 
 function plan(kind: Plan['kind']): Plan {
@@ -69,6 +70,18 @@ describe('a plan', () => {
     apply.click();
     await settle();
     expect(api.apply).toHaveBeenCalledWith('p1');
+  });
+
+  it('does not call a change of backups no change, and still applies it', async () => {
+    setLang('en');
+    await open({ ...plan('apply'), actions: [], notes: ['backups: `0 3 * * *` to nas'] });
+    expect(page.textContent).toContain('puts revision 2 into effect');
+    (page.querySelector('button[corralButton=primary]') as HTMLButtonElement).click();
+    await settle();
+    expect(api.apply).toHaveBeenCalledWith('p1');
+    TestBed.resetTestingModule();
+    await open({ ...plan('apply'), actions: [], from_revision: 2, notes: ['backups: `0 3 * * *` to nas'] });
+    expect(page.textContent).toContain('No changes');
   });
 
   it('applies a change plan with one click', async () => {

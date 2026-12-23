@@ -103,6 +103,42 @@ def test_a_backup_damaged_on_the_target_is_not_readable(api, target, shop, take,
     assert backup["status"] == "stored" and backup["check_error"]
 
 
+@pytest.mark.parametrize("how", ["down", "cut"])
+def test_a_check_that_could_not_read_says_nothing_of_the_backup(api, target, shop, take, memory,
+                                                                stacks_app, how):
+    """The target does not answer, or stops in the middle of a volume. The level is what says
+    which backup retention never lets go."""
+    target()
+    take()
+    url = f"/api/v1/backups/{only(api)['id']}/check"
+    api.post(url, headers=OPERATOR)
+    setattr(memory, how, True)
+    operation = api.post(url, headers=OPERATOR).get_json()["operation"]
+    backup = only(api)
+    assert backup["status"] == "readable" and "did not answer" in backup["check_error"]
+    assert api.get(f"/api/v1/operations/{operation}", headers=VIEWER).get_json()[
+        "status"] == "unknown"
+    setattr(memory, how, False)
+    api.post(url, headers=OPERATOR)
+    assert only(api)["check_error"] is None
+
+
+def test_a_check_that_reads_something_else_lowers_the_backup(api, target, shop, take, memory):
+    """The engine was content with what it read, and corral's own hash was not."""
+    target()
+    take()
+    url = f"/api/v1/backups/{only(api)['id']}/check"
+    api.post(url, headers=OPERATOR)
+    for spoil in (lambda content: content[:len(content) // 2],
+                  lambda content: content.replace(DATA[:50], bytes(50))):
+        memory.spoil = None
+        api.post(url, headers=OPERATOR)
+        assert only(api)["status"] == "readable"
+        memory.spoil = spoil
+        api.post(url, headers=OPERATOR)
+        assert only(api)["status"] == "stored" and only(api)["check_error"]
+
+
 def test_a_check_in_progress_shows_and_is_not_started_twice(api, target, shop, take, stacks_app,
                                                              monkeypatch):
     target()
@@ -128,7 +164,8 @@ def test_it_is_refused_when_nothing_is_marked(api, target, put, plan, apply, tak
     put()
     apply(plan()["id"])
     assert take(409)["title"] == "Nothing to back up"
-    assert api.get(URL, headers=VIEWER).get_json() == {"backups": [], "volumes": []}
+    assert api.get(URL, headers=VIEWER).get_json() == {
+        "backups": [], "volumes": [], "schedule": None, "runs": []}
 
 
 @pytest.mark.parametrize("driver, used, title", [
@@ -223,6 +260,35 @@ def test_an_unknown_end_deletes_nothing_until_the_next_backup(api, target, shop,
     statuses = [b["status"] for b in api.get(URL, headers=VIEWER).get_json()["backups"]]
     assert statuses == ["stored", "unknown"]
     assert only_volumes(sim) == [shop] and not shop["snapshots"]
+
+
+@pytest.mark.parametrize("others, status", [(192, "stored"), (195, "failed")])
+def test_what_an_earlier_backup_left_does_not_block_the_next_one(api, target, shop, take, sim,
+                                                                 memory, monkeypatch, others,
+                                                                 status):
+    """On a pool that shares no blocks, a snapshot and a copy that were left can take the room
+    that the next backup needs. Its first step removes them, and then the room is known."""
+    sim.pools["corral"]["driver"] = "dir"
+    taken, resources = {"GiB": 192}, type(sim)._pool_resources
+
+    def measured(self, request, name):
+        whole = sum(1 + len(v.get("snapshots", {})) for v in self.volumes.values())
+        self.pools[name]["space"]["used"] = (taken["GiB"] + 2 * whole) * GiB
+        return resources(self, request, name)
+    monkeypatch.setattr(type(sim), "_pool_resources", measured)
+    target()
+    sim.vanish.add("Copying storage volume")
+    take()
+    assert only(api)["status"] == "unknown" and len(sim.volumes) == 2 and shop["snapshots"]
+    sim.vanish.clear()
+    taken["GiB"] = others
+    take()
+    newest = api.get(URL, headers=VIEWER).get_json()["backups"][0]
+    assert newest["status"] == status
+    assert only_volumes(sim) == [shop] and not shop["snapshots"]
+    if status == "failed":
+        assert "3072 MiB free" in newest["error"]
+        assert take(409)["title"] == "Not enough space"     # nothing is left to remove
 
 
 def test_deleting_a_target_forgets_its_backups_and_keeps_the_files(api, target, shop, take,

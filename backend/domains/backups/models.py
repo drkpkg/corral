@@ -1,7 +1,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import CheckConstraint
+from sqlalchemy import CheckConstraint, Index, UniqueConstraint, text
 
 from infrastructure.database import db
 
@@ -53,7 +53,8 @@ class Backup(db.Model):
     target_id = db.Column(db.Integer, db.ForeignKey("backup_target.id"), nullable=False,
                           index=True)
     revision = db.Column(db.Integer, nullable=False)
-    # running | stored | readable | failed | unknown
+    # running | stored | readable | failed | unknown | deleting. The last one stays until its
+    # snapshots are forgotten, and is not restored from.
     status = db.Column(db.String(16), nullable=False, default="running")
     # One object per volume: name, project, member, pool, source, copy and size from the start;
     # stored, bytes, sha256 and added once it is on the target.
@@ -64,6 +65,39 @@ class Backup(db.Model):
     check_error = db.Column(db.Text)                            # None when the last check passed
     created_by = db.Column(db.String(255), nullable=False)
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=_now)
+    finished_at = db.Column(db.DateTime(timezone=True))
+    scheduled_for = db.Column(db.DateTime(timezone=True))       # None: taken by hand
+
+    @property
+    def completed(self) -> bool:
+        """All of it is on the target, and it is there to be kept."""
+        return self.description is not None and self.status != "deleting"
+
+
+class ScheduledRun(db.Model):
+    """One due time of a stack's backup, check or prune (ADR 0020, "Schedule and retention"). A
+    due time has one row, so it runs once. Each stack and kind has one `waiting` row, for its
+    next due time or for one that has come and could not start yet."""
+
+    __tablename__ = "backup_run"
+    __table_args__ = (
+        UniqueConstraint("stack_id", "kind", "due_at", name="backup_run_due_once"),
+        Index("backup_run_one_waiting", "stack_id", "kind", unique=True,
+              postgresql_where=text("status = 'waiting'")),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    stack_id = db.Column(db.String(36), db.ForeignKey("stack.id"), nullable=False)
+    kind = db.Column(db.String(8), nullable=False)              # backup | check | prune
+    due_at = db.Column(db.DateTime(timezone=True), nullable=False)
+    # waiting → running → completed | failed. `missed`: it could not start before the next one.
+    status = db.Column(db.String(16), nullable=False, default="waiting")
+    reason = db.Column(db.Text)                 # why it waits, was missed or failed
+    refused = db.Column(db.Boolean, nullable=False, default=False)  # not just another's turn
+    tried_at = db.Column(db.DateTime(timezone=True))
+    # What it runs. While it waits for another operation, that one.
+    operation_id = db.Column(db.Integer, db.ForeignKey("operation.id"), index=True)
+    started_at = db.Column(db.DateTime(timezone=True))
     finished_at = db.Column(db.DateTime(timezone=True))
 
 

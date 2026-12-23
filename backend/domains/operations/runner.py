@@ -15,7 +15,7 @@ from redis.exceptions import LockError
 from domains.operations.models import OPEN, Operation, OperationStep
 from domains.stacks.models import Plan
 from infrastructure.database import db
-from infrastructure.queue import LONG, OPERATIONS, enqueue
+from infrastructure.queue import LONG, OPERATIONS, enqueue, waiting
 from infrastructure.redis import get_redis
 from shared.problem_details import ProblemDetailError
 
@@ -30,12 +30,16 @@ class Job:
 _STACK = Job("domains.stacks.service:run_operation", OPERATIONS)
 _BACKUP = "domains.backups.service:run_operation"
 _RESTORE = "domains.backups.restore:run_operation"
+_UPKEEP = "domains.backups.upkeep:run_operation"
 JOBS = {
     "apply": _STACK, "delete": _STACK,
     "backup": Job(_BACKUP, LONG),
     # These touch only the backup's own copies, so an apply can go on meanwhile (ADR 0020).
     "backup-store": Job(_BACKUP, LONG, holds_stack=False),
     "backup-check": Job(_BACKUP, LONG, holds_stack=False),
+    # The weekly prune of a stack's backups, and the deletion of one of them.
+    "backup-prune": Job(_UPKEEP, LONG, holds_stack=False),
+    "backup-forget": Job(_UPKEEP, LONG, holds_stack=False),
     # A restore holds the stack from its plan's apply to its end: the import may take hours, and
     # the swap after it must find the stack as the plan read it. The swap is on `operations`
     # for the way that worker stops: it lets a running step end (ADR 0020, "As built: step 3").
@@ -66,6 +70,14 @@ def open_operation(stack_id: str, *, holds_stack: bool = True) -> Operation | No
         .limit(1)).scalar_one_or_none()
 
 
+def open_on(queue_name: str) -> Operation | None:
+    """The oldest open operation of a queue, which has one worker and runs one at a time."""
+    kinds = [kind for kind, job in JOBS.items() if job.queue == queue_name]
+    return db.session.execute(db.select(Operation).filter(
+        Operation.status.in_(OPEN), Operation.kind.in_(kinds))
+        .order_by(Operation.id).limit(1)).scalar_one_or_none()
+
+
 def refuse_if_open(stack, *, holds_stack: bool = True) -> None:
     running = open_operation(stack.id, holds_stack=holds_stack)
     if running is not None:
@@ -92,12 +104,16 @@ def add_steps(operation: Operation, actions: list[dict]) -> None:
                                      timeout_seconds=action["timeout"]))
 
 
+def _job_id(operation_id: int) -> str:
+    return f"operation-{operation_id}-"
+
+
 def queue(operation: Operation) -> None:
     operation_id, job = operation.id, JOBS[operation.kind]
     budget = db.session.execute(db.select(db.func.sum(OperationStep.timeout_seconds)).filter_by(
         operation_id=operation_id)).scalar() or 0
     enqueue(job.function, operation_id, queue=job.queue,
-            job_id=f"operation-{operation_id}-{uuid.uuid4().hex[:8]}",
+            job_id=_job_id(operation_id) + uuid.uuid4().hex[:8],
             job_timeout=int(budget) + JOB_MARGIN)
 
 
@@ -107,6 +123,25 @@ def _lock_key(operation_id: int) -> str:
 
 def being_run(operation_id: int) -> bool:
     return bool(get_redis().exists(_lock_key(operation_id)))
+
+
+def queue_lost(queue_name: str) -> list[int]:
+    """Queue again each open operation of this queue that no worker runs and that has no job
+    there: Redis did not answer when it was to be queued, or the worker lost it and lives on.
+    Its worker may have taken the job at this moment. The second one then finds the operation
+    held or ended, and does nothing."""
+    kinds = [kind for kind, job in JOBS.items() if job.queue == queue_name]
+    found = db.session.execute(db.select(Operation).filter(
+        Operation.status.in_(OPEN), Operation.kind.in_(kinds)).order_by(Operation.id)
+        ).scalars().all()
+    if not found:
+        return []
+    jobs = waiting(queue_name)
+    lost = [operation.id for operation in found if not being_run(operation.id)
+            and not any(job.startswith(_job_id(operation.id)) for job in jobs)]
+    for operation_id in lost:
+        queue(db.session.get(Operation, operation_id))
+    return lost
 
 
 def resume(operation_id: int) -> Operation:

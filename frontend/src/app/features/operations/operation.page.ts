@@ -17,8 +17,9 @@ import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { t } from '../../core/i18n';
 import { formatDuration, formatWhen } from '../../shared/format';
+import { principal } from '../../shared/principal';
 import { CORRAL_UI } from '../../shared/ui';
-import { continuedFromStack, moveOnTo } from './follow';
+import { continuedFromStack, moveOnTo, ofBackups } from './follow';
 
 const OPEN = new Set(['pending', 'running']);
 const POLL_MS = 1500;
@@ -37,7 +38,9 @@ const POLL_MS = 1500;
       <corral-page-header [heading]="t().operations.heading(op.id)"
                           [eyebrow]="t().operations.eyebrows[op.kind](op.stack ?? '')">
         <corral-status-pill kind="operation" [status]="op.status" />
-        @if (op.stack && op.status !== 'completed') {
+        @if (ofBackups(op)) {
+          <a corralButton="ghost" routerLink="/backups">{{ t().operations.goToBackups }}</a>
+        } @else if (op.stack && op.status !== 'completed') {
           <a corralButton="ghost" [routerLink]="['/stacks', op.stack]">{{ t().operations.goToStack }}</a>
         } @else if (op.stack && op.kind !== 'delete') {
           <a corralButton [routerLink]="['/stacks', op.stack]">{{ t().operations.goToStack }}</a>
@@ -45,7 +48,7 @@ const POLL_MS = 1500;
       </corral-page-header>
 
       <p class="mb-4 text-small text-muted">
-        {{ t().operations.madeBy(op.created_by) }} · {{ when(op.created_at) }}
+        {{ t().operations.madeBy(principal(op.created_by)) }} · {{ when(op.created_at) }}
         @if (op.finished_at) { · {{ t().operations.finished(when(op.finished_at)) }} }
       </p>
 
@@ -74,12 +77,12 @@ const POLL_MS = 1500;
                 </span>
               </div>
               @if (step.detail && step.status !== 'succeeded') {
-                <p class="mt-1 pl-9 text-small"
+                <p class="mt-1 pl-9 text-small break-words whitespace-pre-wrap"
                    [class.text-danger]="step.status === 'failed'"
                    [class.text-unknown]="step.status === 'unknown'"
                    [class.text-muted]="step.status === 'skipped'">{{ step.detail }}</p>
               } @else if (step.detail) {
-                <p class="mt-1 pl-9 text-meta text-muted">{{ step.detail }}</p>
+                <p class="mt-1 pl-9 text-meta break-words whitespace-pre-wrap text-muted">{{ step.detail }}</p>
               }
             </li>
           }
@@ -88,7 +91,7 @@ const POLL_MS = 1500;
 
       @if (op.error) {
         <corral-alert [tone]="op.status === 'failed' ? 'danger' : 'warning'" [heading]="op.status === 'failed' ? t().operations.failed : t().operations.unknownResult">
-          <span>{{ op.error }}</span>
+          <span class="min-w-0 break-words whitespace-pre-wrap">{{ op.error }}</span>
         </corral-alert>
       }
       @if (op.status === 'unknown') {
@@ -123,6 +126,8 @@ export class OperationPage {
   private readonly router = inject(Router);
   protected readonly auth = inject(AuthService);
   protected readonly continuedFromStack = continuedFromStack;
+  protected readonly ofBackups = ofBackups;
+  protected readonly principal = principal;
 
   readonly id = input.required<string>();
   protected readonly operation = signal<Operation | null>(null);

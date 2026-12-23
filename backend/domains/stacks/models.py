@@ -73,6 +73,9 @@ class StackSecret(db.Model):
     name = db.Column(db.String(20), nullable=False)
     source = db.Column(db.String(16), nullable=False)       # generate | provided
     value_encrypted = db.Column(db.Text)
+    # The values it had before, as a JSON list, encrypted. An instance keeps the ones it was
+    # created with, so an error has to hide them too. Nothing else reads them.
+    replaced_encrypted = db.Column(db.Text)
     set_by = db.Column(db.String(255))
     set_at = db.Column(db.DateTime(timezone=True))
 

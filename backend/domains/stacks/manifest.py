@@ -17,6 +17,7 @@ import yaml
 from jsonschema import Draft202012Validator
 
 from domains.stacks import interpolation, names
+from shared import cron
 
 SCHEMA_PATH = pathlib.Path(__file__).resolve().parents[3] / "schema" / "stack.v1.json"
 MAX_BYTES = 1024 * 1024
@@ -150,6 +151,17 @@ def digest(normalized: dict) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
+def built(normalized: dict) -> dict:
+    """The manifest without what nothing in Incus is made from. An instance made from a revision
+    that differs only in the rest is still what the newer one asks for."""
+    kept = copy.deepcopy(normalized)
+    kept["metadata"].pop("description", None)
+    kept["spec"].pop("backups", None)
+    for volume in (kept["spec"].get("volumes") or {}).values():
+        volume.pop("backup", None)
+    return kept
+
+
 def _interpolated_fields(service_name: str, service: dict):
     """(path, text, secrets allowed) for every string where `${...}` means something."""
     base = f"spec.services.{service_name}"
@@ -171,17 +183,42 @@ def _interpolated_fields(service_name: str, service: dict):
             yield f"{base}.incus.devices.{device}.{key}", value, False
 
 
+def _backup_problems(spec: dict) -> list[Problem]:
+    backups = spec.get("backups")
+    if backups is None:
+        return []
+    base, verify = "spec.backups", backups["verify"]
+    problems = []
+    for path, expression in ((f"{base}.schedule", backups["schedule"]),
+                             (f"{base}.verify.schedule", verify["schedule"])):
+        why = cron.problem(expression)
+        if why:
+            problems.append(Problem(path, f"{expression!r} is not a schedule: {why}"))
+    if not any(v.get("backup") for v in (spec.get("volumes") or {}).values()):
+        problems.append(Problem(base, "no volume has `backup: true`, so there is nothing to "
+                                      "back up"))
+    for index, command in enumerate(backups.get("pre") or []):
+        if command["service"] not in spec["services"]:
+            problems.append(Problem(f"{base}.pre.{index}.service",
+                                    f"no service {command['service']!r} is declared"))
+    if verify.get("restore"):
+        problems.append(Problem(f"{base}.verify.restore", "verifying a backup by restoring it "
+                                "comes with ADR 0020, step 5; without it, corral reads the "
+                                "newest backup back"))
+    if "beforeDelete" in verify:
+        problems.append(Problem(f"{base}.verify.beforeDelete", "the backup before a delete "
+                                "comes with ADR 0020, step 5"))
+    return problems
+
+
 def semantic_problems(manifest: dict) -> list[Problem]:
     """What the schema cannot say. `manifest` is normalized."""
-    problems = []
     spec = manifest["spec"]
+    problems = _backup_problems(spec)
     secrets = set(spec.get("secrets") or {})
     volumes = set(spec.get("volumes") or {})
     services = spec["services"]
 
-    if "backups" in spec:
-        problems.append(Problem("spec.backups", "backups come with PLAN phase 6; until then a "
-                                "manifest that declares them is refused"))
     for name, service in services.items():
         base = f"spec.services.{name}"
         if service.get("egress"):

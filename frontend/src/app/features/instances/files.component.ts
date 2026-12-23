@@ -120,9 +120,11 @@ interface Unsaved {
               <div class="flex flex-wrap items-center gap-1.5">
                 @if (i.type === 'file') {
                   @if (dirty() && !managed()) {
-                    <select corralControl class="w-24 font-mono" [attr.aria-label]="t().instance.files.saveMode" [ngModel]="saveMode()" (ngModelChange)="saveMode.set($event)">
-                      @for (m of modes; track m) { <option [value]="m">{{ m }}</option> }
-                    </select>
+                    <div class="w-24">
+                      <select corralControl class="font-mono" [attr.aria-label]="t().instance.files.saveMode" [ngModel]="saveMode()" (ngModelChange)="saveMode.set($event)">
+                        @for (m of modes; track m) { <option [value]="m">{{ m }}</option> }
+                      </select>
+                    </div>
                     <button corralButton size="icon" type="button" [corralTooltip]="t().instance.files.discardChanges" (click)="draft.set(opened()?.text ?? '')">
                       <corral-icon name="close" />
                     </button>

@@ -1,4 +1,4 @@
-import { AnyPlan, ClearPlan, PlanAction, RestorePlan } from '../../core/api-types';
+import { AnyPlan, ClearPlan, PlanAction, RestorePlan, RestoreSpool } from '../../core/api-types';
 
 export type RestoreKindPlan = RestorePlan | ClearPlan;
 
@@ -27,15 +27,13 @@ export function effects(plan: RestorePlan): RestoreEffects {
 }
 
 /**
- * What a plan knows of the space where Incus spools its archives. `none`: nothing is left to
- * import, or the plan predates the field. `unknown`: it was made without that figure.
+ * The space where Incus spools the plan's archives, when it was read. null: nothing is left to
+ * import, the plan predates the field, or nobody could read it, which one of the plan's own notes
+ * says.
  */
-export function spoolState(plan: Pick<RestorePlan, 'spool'>): 'none' | 'known' | 'unknown' {
-  const spool = plan.spool as RestorePlan['spool'] | undefined;
-  if (!spool || spool.needed <= 0) {
-    return 'none';
-  }
-  return spool.free === null ? 'unknown' : 'known';
+export function readSpool(plan: Pick<RestorePlan, 'spool'>): (RestoreSpool & { free: number }) | null {
+  const spool = plan.spool as RestoreSpool | undefined;
+  return spool && spool.needed > 0 && spool.free !== null ? { ...spool, free: spool.free } : null;
 }
 
 export interface NumberedAction {

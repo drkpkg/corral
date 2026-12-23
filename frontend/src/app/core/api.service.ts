@@ -129,6 +129,8 @@ export class ApiService {
   createStackBackup = (stack: string, target: string) =>
     this.send<Backup>('POST', `/stacks/${enc(stack)}/backups`, { target });
   checkStackBackup = (id: string) => this.send<Backup>('POST', `/backups/${enc(id)}/check`);
+  /** Forgets one backup and removes its data from the target. */
+  deleteStackBackup = (id: string) => this.send<Backup>('DELETE', `/backups/${enc(id)}`);
   restoreOptions = (id: string) => this.get<RestoreOptions>(`/backups/${enc(id)}/restore-options`);
   restorePlan = (stack: string, body: RestoreRequest) =>
     this.send<RestorePlan>('POST', `/stacks/${enc(stack)}/restore-plans`, body);

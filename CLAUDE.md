@@ -49,8 +49,10 @@ Built so far:
   frozen, sent and read back, run by `corral-worker-long` on the `long` queue.
 - restore (ADR 0020, step 3): a backup into the same stack or into another, as a plan with a
   volume map. The volumes are imported while the stack runs and swapped with its services
-  stopped. The replaced ones are kept until a plan deletes them. Schedule and retention are not
-  built.
+  stopped. The replaced ones are kept until a plan deletes them.
+- scheduled backups (ADR 0020, step 4): `backups` in a manifest, kept by a clock in
+  `corral-worker` (`domains/backups/clock.py`), with `pre` commands, retention, the weekly prune
+  and the scheduled check. `verify.restore` and the backup before a delete are step 5, not built.
 
 The measurements are in `lab/README.md`. The order of the remaining work for the first install is
 the "First install" section of PLAN.md.

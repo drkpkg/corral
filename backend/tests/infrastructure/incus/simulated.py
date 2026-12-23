@@ -9,17 +9,19 @@ operation fails and changes nothing), `hold` (operation descriptions that stay R
 wait times out), `end_on_wait` (descriptions whose running operation ends well when it is next
 waited for), `vanish` (descriptions whose operation is gone when waited on),
 `exec_returns` (instance name → list of exit codes, the last one repeating), and `exec_rules`
-(a function of instance and command returning (exit code, stderr) or None to fall through).
+(a function of instance and command returning (exit code, stderr), or those and stdout, or None to
+fall through). `logs` holds what the execs printed, until it is deleted.
 
 For a restore (lab/README.md, "Volume import for a restore"): `fail_import` (the import's
 operation fails with that error and leaves nothing; as a dict, volume name → error, only the
 imports of those names fail), `half_import` (the volume is left with half
 its data and the operation is gone, as after `incusd` died while unpacking), `rename_follows`
 (False: a stopped instance's device keeps the old name), `lose_answer` (label → n: the nth
-`rename` or `retag` is done and its answer lost), `after_volume_read` (called once, after the
-next read of a volume: something that changes it behind the reader's back), `no_volume_etag` (a
-volume is read without its ETag) and `ignore_volume_put` (a volume's PUT is answered and not
-applied). Operations are listed by state, as `GET /1.0/operations?recursion=1` does.
+`rename`, `retag` or `delete` is done and its answer lost), `after_volume_read` (called once,
+after the next read of a volume: something that changes it behind the reader's back),
+`no_volume_etag` (a volume is read without its ETag) and `ignore_volume_put` (a volume's PUT is
+answered and not applied). Operations are listed by state, as `GET /1.0/operations?recursion=1`
+does.
 
 `server_config` (member → that member's own server keys, `storage.backups_volume` among them)
 and `volume_used` (volume name → what its state gives as `used`; None: no such key) are for the
@@ -246,6 +248,8 @@ class SimulatedIncus:
             (r"/1\.0/instances/([^/]+)/files", "GET", self._read_file),
             (r"/1\.0/instances/([^/]+)/files", "DELETE", self._delete_file),
             (r"/1\.0/instances/([^/]+)/logs/exec-output/([^/]+)", "GET", self._exec_log),
+            (r"/1\.0/instances/([^/]+)/logs/exec-output/([^/]+)", "DELETE",
+             self._delete_exec_log),
             (r"/1\.0/instances/([^/]+)/console", "GET", self._console),
             (r"/1\.0/instances/([^/]+)/logs", "GET", self._list_logs),
             (r"/1\.0/instances/([^/]+)/logs/([^/]+)", "GET", self._instance_log),
@@ -592,7 +596,16 @@ class SimulatedIncus:
             for device in instance["devices"].values():
                 if device.get("source") == name and device.get("pool") == pool:
                     return _error(400, "The storage volume is still in use")
+        # Incus holds the request until an import of the volume ends, and then deletes it (Incus
+        # 7.8, lab, 2026-12-23).
+        for operation in self.operations.values():
+            if operation["description"] == IMPORTING and operation["status"] == "Running" and any(
+                    path.endswith(f"/custom/{name}") for paths in operation["resources"].values()
+                    for path in paths):
+                operation["status"] = "Success"
         del self.volumes[key]
+        if self._lost("delete"):
+            raise httpx.ReadError("the answer was lost")
         return _sync({})
 
     def _list_volume_snapshots(self, request, pool, name):
@@ -790,20 +803,32 @@ class SimulatedIncus:
         self.execs.append((name, command))
         ruled = self.exec_rules(name, command) if self.exec_rules else None
         if ruled is not None:
-            code, stderr = ruled
+            code, stderr, stdout = (*ruled, "")[:3]
         else:
             returns = self.exec_returns.get(name, [0])
-            code, stderr = (returns.pop(0) if len(returns) > 1 else returns[0]), ""
-        log = f"/1.0/instances/{name}/logs/exec-output/exec_{len(self.execs)}.stderr"
-        self.logs[log] = stderr
-        return self._operation("Executing command",
-                               metadata={"return": code, "output": {"2": log}})
+            code, stderr, stdout = (returns.pop(0) if len(returns) > 1 else returns[0]), "", ""
+        log = f"/1.0/instances/{name}/logs/exec-output/exec_{len(self.execs)}"
+        output = {"1": f"{log}.stdout", "2": f"{log}.stderr"}
+        self.logs |= {output["1"]: stdout, output["2"]: stderr}
+        # Measured on Incus 7.8 (lab/README.md, "Schedule, `pre` and prune for backups"): these
+        # two codes fail the operation, also when a shell inside returns them.
+        failure = {126: "Command not executable", 127: "Command not found"}.get(code, "")
+        return self._operation("Executing command", err=failure, ok=not failure,
+                               metadata={"return": code, "output": output})
 
     def _exec_log(self, request, name, file):
         text = self.logs.get(request.url.path)
         if text is None:
             return _error(404, "Log not found")
-        return httpx.Response(200, text=text)
+        end = re.fullmatch(r"bytes=-(\d+)", request.headers.get("Range", ""))
+        if end is None:
+            return httpx.Response(200, text=text)
+        return httpx.Response(206, content=text.encode()[-int(end[1]):])
+
+    def _delete_exec_log(self, request, name, file):
+        if self.logs.pop(request.url.path, None) is None:
+            return _error(404, "Log not found")
+        return _sync({})
 
     def _console(self, request, name):
         if (self._project(request), name) not in self.instances:

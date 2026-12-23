@@ -1,5 +1,6 @@
 import { IncusWarning, Stack, WarningsView } from '../../core/api-types';
 import { NodeRow } from '../../core/cluster.store';
+import { firstLine } from '../../shared/format';
 
 /**
  * How bad, worst first. `unknown` is corral not knowing, which ranks above a warning: it may be
@@ -8,7 +9,7 @@ import { NodeRow } from '../../core/cluster.store';
  */
 export type AttentionLevel = 'critical' | 'unknown' | 'warning' | 'low' | 'seen';
 /** `warnings` is the list of Incus warnings itself, when it could not be read. */
-export type AttentionKind = 'node' | 'stack' | 'warnings' | 'warning';
+export type AttentionKind = 'node' | 'stack' | 'backup' | 'warnings' | 'warning';
 
 export interface AttentionItem {
   readonly id: string;
@@ -16,7 +17,7 @@ export interface AttentionItem {
   readonly kind: AttentionKind;
   /** The node, the stack or the warning's type. */
   readonly name: string;
-  /** The node's or the stack's status, for its pill. */
+  /** The node's or the stack's status, or what is wrong with the stack's backups, for its pill. */
   readonly status: string;
   /** Text from Incus or the backend, shown as sent; '' when there is none. */
   readonly detail: string;
@@ -24,7 +25,7 @@ export interface AttentionItem {
 }
 
 const LEVELS: AttentionLevel[] = ['critical', 'unknown', 'warning', 'low', 'seen'];
-const KINDS: AttentionKind[] = ['node', 'stack', 'warnings', 'warning'];
+const KINDS: AttentionKind[] = ['node', 'stack', 'backup', 'warnings', 'warning'];
 const NODE: Record<string, AttentionLevel> = { offline: 'critical', unknown: 'unknown', degraded: 'warning' };
 /** A stack's status follows its last operation: `failed`, or `unknown` when it was not confirmed. */
 const STACK: Record<string, AttentionLevel> = { failed: 'critical', unknown: 'unknown' };
@@ -32,8 +33,9 @@ const WARNING: Record<string, AttentionLevel> = { high: 'critical', moderate: 'w
 
 /**
  * What needs someone to look, ordered by severity (docs/design.md, "Dashboard"): nodes that are
- * offline, unread or degraded, stacks whose last operation failed or was not confirmed, and
- * Incus's own warnings.
+ * offline, unread or degraded, stacks whose last operation failed or was not confirmed, stacks
+ * whose scheduled backups failed, did not start or could not be read back, and Incus's own
+ * warnings.
  */
 export function attention(
   nodes: readonly NodeRow[],
@@ -54,6 +56,13 @@ export function attention(
     const level = STACK[stack.status];
     if (level) {
       items.push({ id: `stack/${stack.id}`, level, kind: 'stack', name: stack.name, status: stack.status, detail: '', warning: null });
+    }
+    const backup = stack.backups?.attention;
+    if (backup) {
+      items.push({
+        id: `backup/${stack.id}`, level: 'critical', kind: 'backup', name: stack.name, status: backup.kind,
+        detail: firstLine(backup.reason), warning: null,
+      });
     }
   }
   if (warnings?.status === 'unknown') {

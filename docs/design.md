@@ -61,6 +61,8 @@ reads without colour (`shared/ui/status-pill.component.ts`).
 | Instance | En ejecución (dot) · Detenida (square) · Congelada (pause) · Iniciando… / Deteniendo… / Migrando… (turning ring) · Error (cross) · Sin datos (empty ring, dashed) |
 | Node | En línea · Evacuado · Degradado (online with a critical threshold crossed, derived by corral) · Sin conexión · Sin datos |
 | Operation | En cola · En curso · Completada · Fallida · Desconocida |
+| Scheduled backups of a stack | Programada · En curso · En espera · Copia fallida · No empezó · Sin confirmar |
+| Scheduled run | Completada · Fallida · No empezó |
 
 Error means Incus reported a failure. Sin datos means corral got no answer. The two never share
 a colour or a shape (ADR 0005).
@@ -128,12 +130,16 @@ The interface shows; it does not explain itself.
 The dashboard opens with "Requiere atención", a list of what someone should look at, worst first
 (`features/dashboard/attention.ts`):
 
-1. a node that is offline, a stack whose last operation failed, and an Incus warning of high
-   severity;
+1. a node that is offline, a stack whose last operation failed, a stack whose scheduled backups
+   need attention, and an Incus warning of high severity;
 2. what corral does not know: a node it could not read, a stack whose last operation was not
    confirmed, and the warnings themselves when Incus could not be asked;
 3. a degraded node, and a warning of moderate severity;
 4. warnings of low severity, and after them the ones an operator marked as seen.
+
+A stack's scheduled backups need attention when the last one failed, when it did not start, or
+when the last check could not confirm the backup (ADR 0020). The API decides that and gives the
+reason, and the row shows its first line. A run that waits for another operation is not listed.
 
 Each row says why it is there and links to its node, stack or instance. An operator marks a
 warning as seen from the row. The card is hidden while the list is empty. Below it come the
@@ -185,6 +191,7 @@ What a delete asks for follows what it destroys.
 | --- | --- |
 | A snapshot, an instance backup, a file, a cached image | One dialog that names it, with a danger button |
 | An unmanaged instance or a backup target; restoring a snapshot, rebuilding, evacuating a node | The name typed back |
+| A stack's backup | Its stack's name typed back, with a warning when it is the newest complete backup of the stack or the only one |
 | A stack, on its delete plan | The list of what is lost for good (instances, volumes, routes), then the stack's name typed back |
 
 While a dialog's action runs, Escape, the backdrop and Cancelar do nothing, and the dialog stays
@@ -201,24 +208,58 @@ not a picture.
 ## Copias
 
 `/backups` manages backup targets and lists every stack's backups under them (ADR 0020). A stack's
-page lists its own backups, takes one by hand and lists its restores; an ingress stack has neither
-section.
+page shows its scheduled backups, lists its own backups, takes one by hand and lists its restores;
+an ingress stack has none of these sections.
 
 - Both pages use one list (`features/backups/backup-list.component.ts`): date, target, status, size
   (the volumes' archives), sent (what was new after deduplication), who and the operation, with the
-  stack in front on `/backups`. A failed backup shows its error, and a failed check its own.
+  stack in front on `/backups`. A failed backup shows its error, and a failed check its own. An
+  error can carry the output of a `pre` command, so the row shows its first line and links to the
+  operation for the rest. A stored backup with an error is complete: the row says so, in amber, with
+  the step that failed after it.
 - The statuses are En curso, Guardada (all of it is on the target), Legible (corral read it all back
-  and it matched), Fallida and Desconocida. The heading's tip defines Guardada and Legible.
+  and it matched), Fallida, Desconocida and Eliminando…. The heading's tip defines Guardada and
+  Legible. A deletion that failed leaves the backup in the API's `deleting` state and lets an admin
+  ask again, and the row then says "No eliminada".
+- "Quién" says "la programación" for a scheduled backup, with the time it was due in its tooltip.
+  Operations and Actividad use the same words (`shared/principal.ts`). A backup whose stack was
+  deleted shows the stack's name with a "borrado" badge and no link.
 - An operator takes a backup from a dialog that names the volumes and asks for the target. A refusal
   (an open operation, the recovery key not downloaded, no space) is shown there as sent. With no
   volume marked `backup: true` the section says so and has no button; with no target it links to
-  `/backups`.
-- An operator checks a stored or readable backup, which reads it back whole. The list is read every
-  1.5 s while a backup runs, and while a check's operation is open. A backup does not say that it is
-  being checked, so a reload of the page loses the button's "Comprobando…".
+  `/backups`. The target the manifest declares comes selected and is marked as such, and the dialog
+  lists the `pre` commands that run first.
+- An operator checks a stored or readable backup, which reads it back whole.
+- An admin deletes a backup from "Eliminar…" on its row, when the API says it is `deletable`. The
+  dialog says that it cannot be recovered. The API does not refuse the deletion of a stack's newest
+  or only complete backup, so the dialog warns about it (`features/backups/backup-rows.ts`).
+- The list is read every 1.5 s while a backup is made, checked or deleted, while a scheduled run is
+  going, and while one waits for another operation. A deletion that failed and a run that is refused
+  do not end by themselves, so neither keeps it reading.
 - An operator restores a stored or readable backup from "Restaurar…" on its row, which opens
   `/backups/<id>/restore`. The list does not carry the reason a backup cannot be restored, so
   every such row has the link and the page says whether the backup can be restored.
+
+Scheduled backups (`features/backups/backup-schedule.component.ts`), above the list on the stack's
+page when its applied manifest declares `backups`:
+
+- The card shows the schedule as written, the target, what is kept, the check and the weekly
+  cleanup with their next and last times, and the `pre` commands. It has no form: all of it changes
+  in the manifest. A stack without `backups` says "Sin copias programadas."
+- Every time on the card is on the clock of corral's host, the zone its schedules are written in,
+  and names that zone: "24/12 03:00 (America/La_Paz)". The tooltip has the browser's own time.
+- What needs attention is a red alert with the first line of its reason and its operation. A run
+  that waits for another operation is an information alert, and one that is refused is a warning
+  that says corral keeps trying. When the refusal is also what needs attention it is shown once.
+- Under it are the last runs that ended, with the time each was due, its status, its reason and its
+  operation.
+- The stack list has a "Copias" column with one status per stack. A fault comes before what is
+  going on, and its reason links to the stack. The list has a dash for a stack with no schedule.
+- A revision that changes only `backups` gives a plan with no actions. The plan page says that
+  nothing changes in Incus and that applying puts the revision into effect with what its notes say,
+  and keeps the apply button.
+- The weekly cleanup and the deletion of a backup are operations. Their page links to `/backups`,
+  since their stack may be deleted.
 
 Restoring (ADR 0020, "Restore"):
 
@@ -243,8 +284,8 @@ Restoring (ADR 0020, "Restore"):
   checkbox, "Planificar sin conocer ese espacio", and with the box ticked the next request
   carries `accept_unknown_spool`. Choosing another stack clears the box. When that was the
   refusal's only problem, the warning stands in for it. The plan page says where the archives are
-  written, how much the largest needs and what is free there, or that the plan was asked for
-  without that figure.
+  written, how much the largest needs and what is free there. When that space is not known, the
+  plan's own note says it and the panel adds no line.
 - The plan page draws the kinds `restore` and `restore-clear` with
   `features/plans/restore-plan.component.ts`: the backup, each volume (the stack's volume, whether
   it is replaced or created, its name in Incus, its size, the name the current one is kept under),
@@ -285,7 +326,8 @@ Restoring (ADR 0020, "Restore"):
 - The recovery key shows a warning until an admin downloads it, then who did and when. The key
   goes straight to a file and is never shown.
 - Deleting removes the target from corral, which forgets the backups stored there, and keeps the
-  files on it. It asks for the name.
+  files on it. It names the stacks whose scheduled backups go there and will stop, and asks for the
+  target's name.
 - A viewer sees the list and the key's state, with no actions.
 
 ## Imágenes

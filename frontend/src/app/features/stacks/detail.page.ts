@@ -7,7 +7,8 @@ import { Revision, Stack, StackSecret } from '../../core/api-types';
 import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { t } from '../../core/i18n';
-import { formatWhen } from '../../shared/format';
+import { firstLine, formatWhen } from '../../shared/format';
+import { principal } from '../../shared/principal';
 import { CORRAL_UI, Pages } from '../../shared/ui';
 import { StackBackupsComponent } from '../backups/stack-backups.component';
 import { StackRestoresComponent } from './stack-restores.component';
@@ -46,12 +47,12 @@ import { StackRestoresComponent } from './stack-restores.component';
                   <a [routerLink]="['/operations', op.id]" class="text-accent hover:underline">
                     {{ t().stacks.detail.operation }} <code>{{ op.id }}</code> · {{ t().stacks.detail.operationKinds[op.kind] }}
                   </a>
-                  <p class="text-meta text-muted">{{ when(op.created_at) }} · {{ op.created_by }}</p>
+                  <p class="text-meta text-muted">{{ when(op.created_at) }} · {{ principal(op.created_by) }}</p>
                 </div>
                 <corral-status-pill kind="operation" [status]="op.status" />
               </div>
               @if (op.error) {
-                <p class="mt-2 text-small text-danger">{{ op.error }}</p>
+                <p class="mt-2 text-small text-danger">{{ firstLine(op.error) }}</p>
               }
             } @else {
               <p class="text-small text-muted">{{ t().stacks.detail.neverApplied }}</p>
@@ -169,6 +170,8 @@ export class StackDetailPage {
   protected readonly editing = signal('');
   protected secretValue = '';
   protected readonly t = t;
+  protected readonly firstLine = firstLine;
+  protected readonly principal = principal;
 
   ngOnInit(): void {
     void this.load();

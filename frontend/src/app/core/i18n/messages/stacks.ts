@@ -10,6 +10,7 @@ export const es = {
     revision: 'Revisión',
     member: 'Miembro',
     unapplied: 'sin aplicar',
+    backups: 'Copias',
     pages: 'Páginas de stacks',
   },
   detail: {
@@ -19,7 +20,8 @@ export const es = {
     operation: 'Operación',
     operationKinds: {
       apply: 'aplicar', delete: 'borrado', backup: 'copia', 'backup-store': 'envío de la copia',
-      'backup-check': 'comprobación de la copia', 'restore-import': 'importación de una copia',
+      'backup-check': 'comprobación de la copia', 'backup-prune': 'limpieza de copias',
+      'backup-forget': 'borrado de una copia', 'restore-import': 'importación de una copia',
       restore: 'restauración', 'restore-clear': 'borrado de volúmenes de una restauración',
     } satisfies Record<OperationKind, string>,
     neverApplied: 'Nunca aplicado.',
@@ -101,6 +103,7 @@ export const en: typeof es = {
     revision: 'Revision',
     member: 'Member',
     unapplied: 'not applied',
+    backups: 'Backups',
     pages: 'Stack pages',
   },
   detail: {
@@ -110,7 +113,8 @@ export const en: typeof es = {
     operation: 'Operation',
     operationKinds: {
       apply: 'apply', delete: 'delete', backup: 'backup', 'backup-store': 'backup upload',
-      'backup-check': 'backup check', 'restore-import': 'backup import',
+      'backup-check': 'backup check', 'backup-prune': 'backup cleanup',
+      'backup-forget': 'backup delete', 'restore-import': 'backup import',
       restore: 'restore', 'restore-clear': 'delete of restore volumes',
     },
     neverApplied: 'Never applied.',

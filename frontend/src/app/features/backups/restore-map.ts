@@ -7,13 +7,14 @@ import {
   RestoreTargetVolume,
 } from '../../core/api-types';
 import { parseSize } from '../../core/cluster.store';
+import { complete as onTarget } from './backup-rows';
 
 /**
  * A backup that is whole on its target gets "Restaurar…". Whether it can be restored, and why
  * not, is for the form to say: the list does not carry the reason.
  */
 export function offered(backup: Pick<Backup, 'status'>): boolean {
-  return backup.status === 'stored' || backup.status === 'readable';
+  return onTarget(backup);
 }
 
 /**

@@ -60,6 +60,7 @@ PROJECT_SCOPED = re.compile(
 PROJECT_OPTIONAL = re.compile(r"^/1\.0/operations$")
 _ERRORS = {404: NotFound, 412: PreconditionFailed}
 LOG_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*\.log$")
+_EXEC_LOG = re.compile(r"/1\.0/instances/([^/]+)/logs/exec-output/[\w.-]+")
 _IDMAP = "volatile.idmap.last"      # how the files of a volume are shifted, as last applied
 _IMPORT = "Restoring custom volume backup"     # what Incus calls the import of a custom volume
 
@@ -564,13 +565,37 @@ class IncusClient:
             response.close()
 
     def exec_log(self, scope: Scope, path: str, limit: int = 4000) -> str:
-        """The recorded stdout or stderr of an exec (`metadata.output` names the paths)."""
-        if not re.match(r"^/1\.0/instances/[^/]+/logs/exec-output/[\w.-]+$", path):
+        """The last `limit` bytes of the recorded stdout or stderr of an exec (`metadata.output`
+        names the paths). Incus keeps all a command prints, whatever its size, so only the end
+        is asked for, and no more than that is held."""
+        if not _EXEC_LOG.fullmatch(path):
             raise ScopeError(f"not an exec output path: {path}")
-        response = self._request("GET", path, scope=scope)
-        if response.status_code >= 400:
-            return ""
-        return response.text[-limit:]
+        response = self._request("GET", path, scope=scope, stream=True,
+                                 headers={"Range": f"bytes=-{limit}"})
+        end = bytearray()
+        try:
+            if response.status_code >= 400:
+                return ""
+            for chunk in response.iter_bytes(1 << 16):
+                end += chunk
+                del end[:-limit]
+        except httpx.HTTPError as error:
+            raise IncusUnreachable(f"GET {path}: the answer was cut "
+                                   f"({type(error).__name__})") from None
+        finally:
+            response.close()
+        return end.decode(errors="replace")
+
+    def delete_exec_log(self, scope: Scope, owner: Owner, name: str, path: str) -> None:
+        """What an exec printed stays in the instance's volume until it is deleted."""
+        match = _EXEC_LOG.fullmatch(path)
+        if match is None or match[1] != _seg(name):
+            raise ScopeError(f"not an exec output of {name}: {path}")
+        self._owned("instance", name, f"{API}/instances/{_seg(name)}", scope, owner)
+        try:
+            self._call("DELETE", path, scope=scope)
+        except NotFound:
+            pass
 
     def exec(self, scope: Scope, owner: Owner, name: str, command: list[str], *,
              environment: dict | None = None) -> Operation:

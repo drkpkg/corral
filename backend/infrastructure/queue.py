@@ -29,6 +29,12 @@ def connection(app=None) -> redis.Redis:
     return (app or current_app).extensions[_EXTENSION]
 
 
+def waiting(queue: str) -> list[str]:
+    """The ids of the jobs that no worker has taken yet."""
+    from rq import Queue
+    return Queue(queue, connection=connection()).job_ids
+
+
 def enqueue(function: str, *args, queue: str = OPERATIONS, job_id: str, job_timeout: int):
     """Enqueue `module:function(*args)` under a job id that is new each time. Whether the work
     is already being done is the job's own lock to decide, not RQ's view of a job: a worker

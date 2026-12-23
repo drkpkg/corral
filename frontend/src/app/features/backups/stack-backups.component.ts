@@ -9,20 +9,27 @@ import { AuthService } from '../../core/auth.service';
 import { t } from '../../core/i18n';
 import { CORRAL_UI, ToastService } from '../../shared/ui';
 import { BackupListComponent } from './backup-list.component';
+import { BackupScheduleComponent } from './backup-schedule.component';
+import { commandLine } from './schedule';
 
-/** A stack page's backups, and taking one by hand (ADR 0020). */
+/** A stack page's scheduled backups, its list of backups, and taking one by hand (ADR 0020). */
 @Component({
   selector: 'corral-stack-backups',
-  imports: [FormsModule, RouterLink, BackupListComponent, ...CORRAL_UI],
+  imports: [FormsModule, RouterLink, BackupListComponent, BackupScheduleComponent, ...CORRAL_UI],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
+    @if (schedule(); as declared) {
+      <corral-backup-schedule class="mb-4" [schedule]="declared" [runs]="runs()" />
+    }
     <corral-backup-list [stack]="stack()" [heading]="t().backups.title" (settled)="changed.emit()">
       @if (canStart()) {
         <button section-actions corralButton="primary" size="sm" type="button" (click)="open()">{{ t().backups.history.now }}</button>
       }
       @if (noVolumes()) {
         <p section-notice>{{ t().backups.history.noVolumes }}</p>
+      } @else if (schedule() === null) {
+        <p section-notice class="text-muted">{{ t().backups.history.notScheduled }}</p>
       }
       @if (noTargets()) {
         <p section-notice><a routerLink="/backups" class="text-accent hover:underline">{{ t().backups.history.addTarget }}</a></p>
@@ -36,10 +43,20 @@ import { BackupListComponent } from './backup-list.component';
       @if (isOpen()) {
         <form class="flex flex-col gap-4" (ngSubmit)="start()">
           <p class="text-small text-muted">{{ t().backups.history.volumes(volumeNames()) }}</p>
+          @if (schedule()?.pre?.length) {
+            <div class="flex flex-col gap-1 text-small text-muted">
+              <p>{{ t().backups.history.preFirst }}</p>
+              <ol class="flex flex-col gap-1">
+                @for (command of schedule()?.pre; track $index) {
+                  <li><code class="break-all">{{ commandLine(command.exec) }}</code> {{ t().backups.schedule.preIn(command.service) }}</li>
+                }
+              </ol>
+            </div>
+          }
           <corral-field [label]="t().backups.history.target" controlId="backup-target">
             <select corralControl id="backup-target" name="target" [(ngModel)]="target">
               @for (option of targets(); track option.name) {
-                <option [value]="option.name">{{ option.name }}</option>
+                <option [value]="option.name">{{ option.name === schedule()?.target ? t().backups.history.declaredTarget(option.name) : option.name }}</option>
               }
             </select>
           </corral-field>
@@ -62,6 +79,7 @@ export class StackBackupsComponent implements OnInit {
   private readonly toasts = inject(ToastService);
   private readonly auth = inject(AuthService);
   protected readonly t = t;
+  protected readonly commandLine = commandLine;
 
   readonly stack = input.required<string>();
   /** A backup started or finished: the stack's last operation is another now. */
@@ -76,6 +94,8 @@ export class StackBackupsComponent implements OnInit {
   protected target = '';
 
   private readonly volumes = computed(() => this.list()?.volumes());
+  protected readonly schedule = computed(() => this.list()?.schedule());
+  protected readonly runs = computed(() => this.list()?.runs() ?? []);
   protected readonly volumeNames = computed(() => this.volumes()?.join(', ') ?? '');
   protected readonly noVolumes = computed(() => this.volumes()?.length === 0);
   private readonly ready = computed(() => this.auth.can('operator') && !!this.volumes()?.length);
@@ -94,7 +114,9 @@ export class StackBackupsComponent implements OnInit {
   }
 
   protected open(): void {
-    this.target = this.targets()![0].name;
+    const targets = this.targets()!;
+    const declared = this.schedule()?.target;
+    this.target = (targets.find((target) => target.name === declared) ?? targets[0]).name;
     this.error.set('');
     this.dialogError.set('');
     this.isOpen.set(true);

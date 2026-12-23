@@ -9,12 +9,21 @@ and the real engine takes over ten seconds for each of them."""
 
 import io
 import json
+import re
 from contextlib import contextmanager
 
 import httpx
 import pytest
 
-from domains.backups import archive, restore, restore_actions, restore_plan
+from domains.backups import (
+    archive,
+    restore,
+    restore_actions,
+    restore_plan,
+    upkeep,
+    upkeep_actions,
+    usage,
+)
 from domains.backups import service as backups
 from domains.backups.models import Backup, RecoveryKey, Restore
 from domains.backups.port import EngineError
@@ -27,6 +36,7 @@ from infrastructure.database import db
 from infrastructure.incus import IncusUnreachable
 from infrastructure.incus.ownership import REPLACED_KEY, RESTORE_KEY, ROLE_KEY, STACK_KEY
 from shared.encryption import decrypt
+from shared.problem_details import ProblemDetailError
 from tests.domains.backups.conftest import DATA, MARKED
 from tests.domains.backups.engine import MemoryEngine
 from tests.domains.backups.engine import Target as MemoryTarget
@@ -675,6 +685,160 @@ def test_a_plan_that_would_be_refused_now_is_not_applied(api, planned, apply, si
         "status"] == "stale"
 
 
+def _let_go(backup, record):
+    """What retention or an admin's delete does to a backup, in a transaction of its own."""
+    with db.engine.begin() as other:
+        other.execute(db.update(Backup).filter_by(id=backup).values(status="deleting") if record
+                      else db.delete(Backup).filter_by(id=backup))
+
+
+@pytest.mark.parametrize("when", ["before", "while the plan is made again"])
+@pytest.mark.parametrize("record, why", [(True, "deleting"), (False, "o such backup|is gone")])
+def test_a_plan_is_not_applied_once_its_backup_is_being_deleted(
+        api, planned, apply, sim, stacks_app, monkeypatch, record, why, when):
+    backup, whole = planned["backup"]["id"], restore._compute
+    if when == "before":
+        with stacks_app.app_context():
+            _let_go(backup, record)
+    else:
+        def compute(*args):
+            made = whole(*args)
+            _let_go(backup, record)
+            return made
+        monkeypatch.setattr(restore, "_compute", compute)
+    refused = apply(planned["id"], 409)
+    assert refused["title"] == "Plan refused now"
+    assert re.search(why, refused["problems"][0])
+    assert api.get(f"/api/v1/plans/{planned['id']}", headers=VIEWER).get_json()[
+        "status"] == "stale"
+    assert of_restore(sim) == {} and stack_of(api)["status"] == "active"
+
+
+def test_a_backup_that_a_restore_reads_is_not_deleted(api, backed, put, ask, apply, sim, held,
+                                                      stacks_app, engine):
+    """The restore is into another stack, and `shop` itself has nothing open."""
+    put(COPY, name="copy")
+    planned = ask("copy", backup=backed["id"], volumes=MAP)
+    opened = apply(planned["id"])["id"]
+    url = f"/api/v1/backups/{backed['id']}"
+    refused = api.delete(url, headers=ADMIN)
+    assert refused.status_code == 409 and refused.get_json()["title"] == "The backup is in use"
+    assert refused.get_json()["operation"] == opened
+    (shown,) = api.get("/api/v1/stacks/shop/backups", headers=VIEWER).get_json()["backups"]
+    assert shown["status"] == "stored" and shown["deletable"] is False
+    with stacks_app.app_context():
+        assert usage.needed() == {backed["id"]} == set(usage.readers())
+        # Retention looks again once it has the record: the restore came after its decision.
+        upkeep_actions._mark([backed["id"]])
+        assert db.session.get(Backup, backed["id"]).status == "stored"
+        restore.run_operation(opened)
+        restore.run_operation(held[-1])
+        assert usage.needed() == set()
+        upkeep_actions._mark([backed["id"]])
+        assert db.session.get(Backup, backed["id"]).status == "deleting"
+    assert volume(sim, "copy-pgdata")["data"] == DATA
+
+
+def _restoring(shown, stacks_app):
+    """What applying that plan commits, in a transaction of its own."""
+    def then(other):
+        copy, backup = shown["stack_id"], shown["backup"]["id"]
+        other.execute(db.insert(Restore).values(
+            id=shown["id"], stack_id=copy, backup_id=backup, plan_id=shown["id"], revision=1,
+            status_before="new", status_at_apply="new", volumes=[], secrets=[],
+            created_by="ana"))
+        other.execute(db.insert(Operation).values(
+            stack_id=copy, restore_id=shown["id"], kind="restore-import", created_by="ana"))
+    return then
+
+
+@pytest.fixture
+def into_a_copy(put, ask, backed, stacks_app):
+    """A plan that restores `shop`'s backup into another stack, with the id of that stack."""
+    put(COPY, name="copy")
+    shown = ask("copy", backup=backed["id"], volumes=MAP)
+    with stacks_app.app_context():
+        return {**shown, "stack_id": stacks.get_stack("copy").id}
+
+
+def test_a_delete_waits_for_a_restore_that_is_being_accepted(api, into_a_copy, meets,
+                                                             stacks_app):
+    """One of the two has the backup's record first, and the other sees what it did."""
+    backup = into_a_copy["backup"]["id"]
+    refused = meets(lambda: api.delete(f"/api/v1/backups/{backup}", headers=ADMIN),
+                    db.select(Backup.id).filter_by(id=backup),
+                    _restoring(into_a_copy, stacks_app))
+    assert refused.status_code == 409 and refused.get_json()["title"] == "The backup is in use"
+
+
+def test_retention_waits_for_a_restore_that_is_being_accepted(into_a_copy, meets, stacks_app):
+    backup = into_a_copy["backup"]["id"]
+
+    def mark():
+        with stacks_app.app_context():
+            upkeep_actions._mark([backup])
+            return db.session.get(Backup, backup).status
+    assert meets(mark, db.select(Backup.id).filter_by(id=backup),
+                 _restoring(into_a_copy, stacks_app)) == "stored"
+
+
+def test_a_restore_waits_for_a_retention_that_is_deciding(into_a_copy, apply, meets, sim):
+    backup = into_a_copy["backup"]["id"]
+    refused = meets(lambda: apply(into_a_copy["id"], 409), db.select(Backup.id).filter_by(
+        id=backup), lambda other: other.execute(
+        db.update(Backup).filter_by(id=backup).values(status="deleting")))
+    assert refused["title"] == "Plan refused now" and "deleting" in refused["problems"][0]
+    assert of_restore(sim) == {}
+
+
+def test_a_prune_waits_for_a_restore_into_another_stack(into_a_copy, apply, held, stacks_app):
+    """It reads without a lock, and a prune moves what it reads."""
+    opened = apply(into_a_copy["id"])["id"]
+    with stacks_app.app_context():
+        with pytest.raises(ProblemDetailError) as refused:
+            upkeep.open_prune(backups.locked_stack(stacks.get_stack("shop").id), "schedule")
+        assert refused.value.title == "The backup is in use"
+        assert refused.value.extra["operation"] == opened       # the clock waits for that one
+        db.session.rollback()
+        restore.run_operation(opened)
+        restore.run_operation(held[-1])
+        assert upkeep.open_prune(backups.locked_stack(stacks.get_stack("shop").id), "schedule")
+
+
+def test_a_backup_is_kept_only_for_a_stacks_latest_restore_and_while_the_stack_is_there(
+        api, into_a_copy, apply, ask, plan, sim, stacks_app):
+    """An older restore is never continued, and neither is one of a deleted stack."""
+    backup = into_a_copy["backup"]["id"]
+
+    def needed():
+        with stacks_app.app_context():
+            return usage.needed()
+    sim.fail_import = "Create custom volume from backup: no room"
+    apply(into_a_copy["id"])
+    assert needed() == {backup}
+    sim.fail_import = None
+    apply(ask("copy", backup=backup, volumes=MAP)["id"])
+    assert needed() == set()
+    sim.fail_import = "Create custom volume from backup: no room"
+    apply(ask("copy", backup=backup, volumes=MAP)["id"])
+    assert needed() == {backup}
+    sim.fail_import = None
+    apply(plan("copy", kind="delete")["id"])
+    assert needed() == set()
+
+
+def test_a_backup_is_kept_for_the_restore_that_would_be_continued_from_it(
+        api, planned, apply, ask, sim, stacks_app):
+    sim.fail_import = "Create custom volume from backup: no room"
+    assert operation(api, apply(planned["id"])["id"])["status"] == "failed"
+    with stacks_app.app_context():
+        assert usage.readers() == {} and usage.needed() == {planned["backup"]["id"]}
+    sim.fail_import = None
+    apply(ask(**{"continue": planned["id"]})["id"])
+    with stacks_app.app_context():
+        assert usage.needed() == set()
+
+
 def test_a_plan_is_not_applied_once_its_stack_was_deleted(api, backed, put, plan, ask, apply,
                                                          sim):
     """Nothing of it was in Incus before or after, so what the plan read still matches."""
@@ -1075,6 +1239,38 @@ def test_what_incus_still_imports_is_not_offered_for_deletion(api, planned, appl
     assert restores(api)["restores"][0]["discardable"] is True
     done = apply(clear(api, planned["id"])["id"])
     assert operation(api, done["id"])["status"] == "completed" and of_restore(sim) == {}
+
+
+def test_a_stack_is_deleted_while_one_of_its_volumes_is_still_imported(api, planned, apply, plan,
+                                                                       sim):
+    """The delete of that volume answers once its import has ended, and then it is gone."""
+    sim.hold.add(IMPORTING)
+    assert operation(api, apply(planned["id"])["id"])["status"] == "unknown"
+    incoming = planned["volumes"][0]["incoming"]
+    document = plan(kind="delete")
+    assert {a["target"] for a in document["actions"] if a["action"] == "delete-volume"} == {
+        "shop-pgdata", incoming}
+    assert operation(api, apply(document["id"])["id"])["status"] == "completed"
+    assert sim.volumes == {} and sim.instances == {}
+    (imported,) = [o for o in sim.operations.values() if o["description"] == IMPORTING]
+    assert imported["status"] == "Success"
+    assert api.get("/api/v1/stacks/shop", headers=VIEWER).status_code == 404
+
+
+def test_a_stack_whose_delete_was_not_answered_is_deleted_by_the_next_plan(api, planned, apply,
+                                                                           plan, sim):
+    """The import outlived corral's wait for the delete. Nothing is concluded from that."""
+    sim.hold.add(IMPORTING)
+    assert operation(api, apply(planned["id"])["id"])["status"] == "unknown"
+    volumes = [a["target"] for a in plan(kind="delete")["actions"]
+               if a["action"] == "delete-volume"]
+    sim.lose_answer["delete"] = volumes.index(planned["volumes"][0]["incoming"]) + 1
+    first = operation(api, apply(plan(kind="delete")["id"])["id"])
+    assert first["status"] == "unknown"
+    assert ("delete-volume", "unknown") in steps(first) and steps(first)[-1][1] == "skipped"
+    assert api.get("/api/v1/stacks/shop", headers=VIEWER).status_code == 200
+    again = operation(api, apply(plan(kind="delete")["id"])["id"])
+    assert again["status"] == "completed" and sim.volumes == {}
 
 
 def test_a_clear_step_deletes_nothing_under_an_import_that_runs(api, planned, apply, held, sim,

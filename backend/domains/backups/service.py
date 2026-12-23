@@ -1,22 +1,32 @@
 """
-Backups of stacks (ADR 0020, step 2): take one by hand, read it back, list them.
+Backups of stacks (ADR 0020, steps 2 and 4): take one, read it back, list them. By hand and by
+the schedule (domains/backups/clock.py) they are taken the same way.
 
-Taking one is two operations. `backup` holds the stack while its volumes are frozen into copies;
-`backup-store` sends the copies, and an apply can go on meanwhile. Both run on the `long` queue.
+Taking one is two operations. `backup` holds the stack while its `pre` commands run and its
+volumes are frozen into copies; `backup-store` sends the copies, and an apply can go on
+meanwhile. Both run on the `long` queue.
 """
 
 from datetime import UTC, datetime
 
 from flask import current_app
 
-from domains.backups import actions, targets
+from domains.backups import (
+    actions,
+    declared,
+    pre,
+    room,
+    schedule,
+    targets,
+    upkeep_actions,
+    usage,
+)
 from domains.backups.models import Backup, RecoveryKey, Target
-from domains.backups.port import BackupEngine
+from domains.backups.port import BackupEngine, BackupTarget
 from domains.cluster.connection import incus_for, registered_cluster
-from domains.cluster.sizes import parse_size
 from domains.operations import dispatcher, runner
 from domains.operations.models import OPEN, Operation
-from domains.stacks import names
+from domains.stacks import names, planner
 from domains.stacks import service as stacks
 from domains.stacks.models import Stack
 from domains.stacks.observe import owned_objects
@@ -27,9 +37,8 @@ from infrastructure.targets import open_target
 from shared.encryption import decrypt
 from shared.problem_details import ProblemDetailError
 
-# Their copies share blocks with the volume. Any other driver writes every byte again.
-_SHARING_DRIVERS = ("btrfs", "zfs", "ceph")
-_ROOM = 1 << 30             # what a sharing copy may need while the volume goes on changing
+ACTIONS = {**actions.ACTIONS, pre.ACTION.name: pre.ACTION,
+           upkeep_actions.FORGET_OLD.name: upkeep_actions.FORGET_OLD}
 
 
 def _now():
@@ -44,11 +53,21 @@ def recovery_key_row() -> RecoveryKey | None:
     return db.session.execute(db.select(RecoveryKey)).scalar_one_or_none()
 
 
+def place(target: Target, stack: Stack) -> BackupTarget:
+    """Where the stack's repository is on the target. The name is for people; the id makes it
+    unique."""
+    return open_target(target.kind, targets.stored_settings(target),
+                       f"{target.prefix}/{stack.name}-{stack.id[:8]}")
+
+
 def repository(target: Target, stack: Stack, recovery_key: str) -> BackupEngine:
-    """One repository per stack and target. The name is for people; the id makes it unique."""
-    prefix = f"{target.prefix}/{stack.name}-{stack.id[:8]}"
-    return Restic(open_target(target.kind, targets.stored_settings(target), prefix),
-                  recovery_key if target.encrypted else None)
+    """One repository per stack and target."""
+    return Restic(place(target, stack), recovery_key if target.encrypted else None)
+
+
+def locked_stack(stack_id: str) -> Stack:
+    return db.session.execute(db.select(Stack).filter_by(id=stack_id).with_for_update()
+                              .execution_options(populate_existing=True)).scalar_one()
 
 
 # -- taking one -----------------------------------------------------------------------------------
@@ -57,33 +76,13 @@ def marked_volumes(stack: Stack) -> list[str]:
     """The volumes that the applied revision marks `backup: true`."""
     if stack.applied_revision is None:
         return []
-    spec = stacks.revision_of(stack, stack.applied_revision).normalized["spec"]
-    return [name for name, volume in (spec.get("volumes") or {}).items() if volume.get("backup")]
-
-
-def _require_room(incus, volumes: list[dict]) -> None:
-    pools: dict[tuple, int] = {}
-    for volume in volumes:
-        key = (volume["pool"], volume["member"])
-        pools[key] = pools.get(key, 0) + parse_size(volume["size"])
-    for (pool, member), size in pools.items():
-        scope = incus.member_scope(member)
-        space = (incus.pool_resources(scope, pool) or {}).get("space") or {}
-        if not space.get("total") or space.get("used") is None:
-            raise _refuse("Free space unknown", f"The free space of pool {pool} on {member} could "
-                          f"not be read, and the copies need room.")
-        free = space["total"] - space["used"]
-        shares = incus.pool(scope, pool).data["driver"] in _SHARING_DRIVERS
-        needed = _ROOM if shares else 2 * size         # the snapshot and the copy
-        if free < needed:
-            raise _refuse("Not enough space", f"Pool {pool} on {member} has {free >> 20} MiB free, "
-                          f"and copying the volumes may need {needed >> 20} MiB.")
+    return declared.marked_volumes(stacks.revision_of(stack, stack.applied_revision).normalized)
 
 
 def _action(name: str, target: str, summary: str, index: int | None = None) -> dict:
     return {"action": name, "target": target, "summary": summary,
             "params": {} if index is None else {"index": index},
-            "timeout": actions.ACTIONS[name].timeout}
+            "timeout": ACTIONS[name].timeout}
 
 
 def _open(kind: str, backup: Backup, steps: list[dict], principal: str) -> Operation:
@@ -100,11 +99,42 @@ def _each(backup: Backup, name: str, verb: str) -> list[dict]:
             for index, v in enumerate(backup.volumes)]
 
 
+def _pre_steps(stack: Stack, commands: tuple[dict, ...], owned: list[dict]) -> list[dict]:
+    steps = []
+    for command in commands:
+        service = command["service"]
+        found = [o for o in owned if o["kind"] == names.INSTANCE and o["service"] == service]
+        if len(found) != 1:
+            raise _refuse("Service missing", f"`pre` runs in the instance of {service}, and Incus "
+                          f"has {'more than one' if found else 'none'} of this stack.")
+        limit = planner.seconds(command["timeout"])
+        steps.append({
+            "action": pre.ACTION.name, "target": found[0]["name"],
+            "summary": f"pre in {service}: {declared.command_text(command)}",
+            "params": {"project": found[0]["project"], "name": found[0]["name"],
+                       "member": found[0]["member"] or stack.member, "service": service,
+                       "exec": command["exec"], "limit": limit},
+            "timeout": pre.step_timeout(limit)})
+    return steps
+
+
 def take(stack_name: str, target_name, principal: str) -> dict:
     stack = stacks.get_stack(stack_name, lock=True)
+    if target_name is None:
+        wanted = declared.applied(stack)
+        target_name = wanted.target if wanted else None
     if not isinstance(target_name, str):
         raise _refuse("Missing fields", "target (the name of a backup target)", 422)
-    target = targets.find(target_name)
+    operation = open_backup(stack, targets.find(target_name), principal)
+    db.session.commit()
+    backup_id = operation.backup_id
+    runner.queue(operation)
+    return describe(db.session.get(Backup, backup_id))
+
+
+def open_backup(stack: Stack, target: Target, principal: str,
+                scheduled_for: datetime | None = None) -> Operation:
+    """The caller holds the stack's lock, commits and queues."""
     key = recovery_key_row()
     if key is None or key.downloaded_at is None:
         raise _refuse("Recovery key not downloaded", "Without it, these backups could not be read "
@@ -117,12 +147,13 @@ def take(stack_name: str, target_name, principal: str) -> dict:
     runner.refuse_if_open(stack)
     runner.refuse_if_open(stack, holds_stack=False)
     backup = Backup(stack_id=stack.id, target_id=target.id, revision=stack.applied_revision,
-                    created_by=principal, volumes=[])
+                    created_by=principal, volumes=[], scheduled_for=scheduled_for)
     db.session.add(backup)
     db.session.flush()
     with incus_for(registered_cluster()) as incus:
         try:
-            owned = {o["volume"]: o for o in owned_objects(incus, stack.id)
+            everything = owned_objects(incus, stack.id)
+            owned = {o["volume"]: o for o in everything
                      if o["kind"] == names.VOLUME and o["volume"]}
             missing = [name for name in marked if name not in owned]
             if missing:
@@ -133,18 +164,20 @@ def take(stack_name: str, target_name, principal: str) -> dict:
                 "member": owned[name]["member"] or stack.member, "source": owned[name]["name"],
                 "size": owned[name]["size"], "copy": f"corral-backup-{backup.id[:8]}-{index}",
             } for index, name in enumerate(marked)]
-            _require_room(incus, backup.volumes)
+            short = room.shortage(incus, backup.volumes)
+            # What an earlier backup left may be what takes the room. The first step removes it
+            # and asks again.
+            if short is not None and not actions.left_something(incus, backup):
+                raise _refuse(*short)
         except (IncusError, IncusUnreachable) as error:
             raise _refuse("Incus could not be read", str(error), 503) from None
-    operation = _open("backup", backup, [
+    wanted = declared.applied(stack)
+    return _open("backup", backup, [
         _action("clear-leftovers", stack.name, "remove what an earlier backup left"),
+        *(_pre_steps(stack, wanted.pre, everything) if wanted else ()),
         *_each(backup, "snapshot-volume", "snapshot"),
         *_each(backup, "copy-volume", "copy"),
     ], principal)
-    db.session.commit()
-    backup_id = backup.id
-    runner.queue(operation)
-    return describe(db.session.get(Backup, backup_id))
 
 
 def check(backup_id: str, principal: str) -> dict:
@@ -152,47 +185,73 @@ def check(backup_id: str, principal: str) -> dict:
     backup = db.session.get(Backup, backup_id)
     if backup is None:
         raise ProblemDetailError(404, "No such backup", backup_id)
-    stack = db.session.execute(db.select(Stack).filter_by(id=backup.stack_id)
-                               .with_for_update()).scalar_one()
-    if backup.status not in ("stored", "readable"):
-        raise _refuse("Not a complete backup", f"This backup is {backup.status}.")
-    runner.refuse_if_open(stack, holds_stack=False)
-    operation = _open("backup-check", backup, [
-        _action("read-description", stack.name, "read the description"),
-        *_each(backup, "read-volume", "read back"),
-    ], principal)
+    operation = open_check(locked_stack(backup.stack_id), backup_id, principal)
     db.session.commit()
     runner.queue(operation)
     return describe(db.session.get(Backup, backup_id))
 
 
+def open_check(stack: Stack, backup_id: str, principal: str) -> Operation:
+    """The caller holds the stack's lock, commits and queues."""
+    # Read again under the lock: it may have been deleted since the caller found it.
+    backup = db.session.get(Backup, backup_id, populate_existing=True)
+    if backup is None:
+        raise ProblemDetailError(404, "No such backup", backup_id)
+    if backup.status not in ("stored", "readable"):
+        raise _refuse("Not a complete backup", f"This backup is {backup.status}.")
+    runner.refuse_if_open(stack, holds_stack=False)
+    return _open("backup-check", backup, [
+        _action("read-description", stack.name, "read the description"),
+        *_each(backup, "read-volume", "read back"),
+    ], principal)
+
+
+def newest(stack: Stack) -> Backup | None:
+    """The stack's newest backup that is complete, on any target."""
+    taken = db.session.execute(db.select(Backup).filter(
+        Backup.stack_id == stack.id, Backup.description.is_not(None))
+        .order_by(Backup.created_at.desc())).scalars()
+    return next((backup for backup in taken if backup.completed), None)
+
+
 # -- running --------------------------------------------------------------------------------------
+
+def _store_steps(backup: Backup) -> list[dict]:
+    wanted = declared.applied(db.session.get(Stack, backup.stack_id))
+    target = db.session.get(Target, backup.target_id)
+    return [
+        *_each(backup, "store-volume", "send"),
+        _action("store-description", "description", "send the description"),
+        _action("remove-copies", "copies", "remove the copies"),
+        # Retention is about the target the manifest names. Another one is an admin's to clean.
+        *([_action("forget-old", target.name, "delete the backups that are too old")]
+          if wanted and wanted.target == target.name else ())]
+
 
 def settle(operation: Operation) -> None:
     """The backup's status follows its operation. The stack's does not: nothing of it changed."""
     backup = db.session.get(Backup, operation.backup_id)
     completed = operation.status == "completed"
     if operation.kind == "backup-check":
-        # What could not be read says nothing about the backup; what differs does.
+        # `unknown` could not read it, which says nothing about the backup. `failed` did.
         if completed:
             backup.status, backup.readable_at, backup.check_error = "readable", _now(), None
         else:
             backup.check_error = operation.error
             if operation.status == "failed":
                 backup.status = "stored"
+        schedule.finish(operation, completed, operation.error)
         return
     if operation.kind == "backup" and completed:
         # In the same transaction, so a worker that dies here leaves it to be resumed.
-        _open("backup-store", backup, [
-            *_each(backup, "store-volume", "send"),
-            _action("store-description", "description", "send the description"),
-            _action("remove-copies", "copies", "remove the copies"),
-        ], operation.created_by)
+        schedule.follow(operation, _open("backup-store", backup, _store_steps(backup),
+                                         operation.created_by))
         return
     # With its description there it is a backup, whatever happened to the copies afterwards.
     backup.status = "stored" if backup.description else operation.status
     backup.error = operation.error
     backup.finished_at = _now()
+    schedule.finish(operation, backup.description is not None, operation.error)
 
 
 def _clear_after_failure(incus, backup: Backup) -> None:
@@ -213,6 +272,10 @@ def run_operation(operation_id: int) -> str:
         if not ours:
             return "locked"
         try:
+            db.session.refresh(operation)
+            if operation.status not in OPEN:
+                # Queued twice. Run again, a failed one would remove a later backup's copies.
+                return operation.status
             status = _run(operation)
             following = db.session.execute(db.select(Operation).filter(
                 Operation.backup_id == operation.backup_id, Operation.id > operation_id,
@@ -230,17 +293,15 @@ def _run(operation: Operation) -> str:
     target = db.session.get(Target, backup.target_id)
     recovery_key = decrypt(recovery_key_row().key_encrypted)
     values = stacks.secret_values(stack.id)
-    credentials = [str(targets.stored_settings(target).get(name) or "")
-                   for name in targets.secret_fields(target.kind)]
+    hidden = [*stacks.every_secret_value(stack.id), recovery_key, *targets.credentials(target)]
     extras = {
         "backup": backup.id, "recovery_key": recovery_key, "secrets": lambda: values,
         "repository": lambda: repository(target, stack, recovery_key),
         "described": lambda: (stack, stacks.revision_of(stack, backup.revision)),
     }
     with incus_for(registered_cluster()) as incus:
-        status = dispatcher.run(operation.id, actions=actions.ACTIONS, incus=incus, extras=extras,
-                                settle=settle,
-                                secrets=[*values.values(), *credentials, recovery_key])
+        status = dispatcher.run(operation.id, actions=ACTIONS, incus=incus, extras=extras,
+                                settle=settle, secrets=hidden)
         if status == "failed" and operation.kind != "backup-check":
             _clear_after_failure(incus, backup)
     return status
@@ -274,10 +335,13 @@ def not_restorable(backup: Backup) -> str | None:
     return None
 
 
-def _describe(backup: Backup, stack: str, target: Target, operation: Operation | None) -> dict:
+def _describe(backup: Backup, stack: Stack, target: Target, operation: Operation | None,
+              busy: bool) -> dict:
     return {
-        "id": backup.id, "stack": stack, "target": target.name, "encrypted": target.encrypted,
+        "id": backup.id, "stack": stack.name, "stack_deleted": stack.status == "deleted",
+        "target": target.name, "encrypted": target.encrypted,
         "status": backup.status, "revision": backup.revision,
+        "scheduled_for": _iso(backup.scheduled_for), "deletable": not busy,
         "restorable": not_restorable(backup) is None,
         "volumes": [{"name": v["name"], "size": v["size"], "bytes": v.get("bytes"),
                      "sha256": v.get("sha256")} for v in backup.volumes],
@@ -295,22 +359,26 @@ def _listed(*where) -> list[dict]:
     last = db.select(Operation.backup_id, db.func.max(Operation.id).label("id")).group_by(
         Operation.backup_id).subquery()
     rows = db.session.execute(
-        db.select(Backup, Stack.name, Target, Operation)
+        db.select(Backup, Stack, Target, Operation)
         .join(Stack, Stack.id == Backup.stack_id).join(Target, Target.id == Backup.target_id)
         .outerjoin(last, last.c.backup_id == Backup.id)
         .outerjoin(Operation, Operation.id == last.c.id)
-        .filter(*where).order_by(Backup.created_at.desc()))
-    return [_describe(*row) for row in rows]
+        .filter(*where).order_by(Backup.created_at.desc())).all()
+    working = set(db.session.execute(
+        db.select(Operation.stack_id).filter(Operation.status.in_(OPEN))).scalars())
+    read = usage.readers()
+    return [_describe(*row, busy=row[1].id in working or row[0].id in read) for row in rows]
 
 
 def describe(backup: Backup) -> dict:
     return _listed(Backup.id == backup.id)[0]
 
 
-def every() -> list[dict]:
-    return _listed()
+def every() -> dict:
+    return {"backups": _listed(), "time_zone": schedule.time_zone()}
 
 
 def of_stack(name: str) -> dict:
     stack = stacks.get_stack(name)
-    return {"backups": _listed(Backup.stack_id == stack.id), "volumes": marked_volumes(stack)}
+    return {"backups": _listed(Backup.stack_id == stack.id), "volumes": marked_volumes(stack),
+            **schedule.of_stack(stack)}

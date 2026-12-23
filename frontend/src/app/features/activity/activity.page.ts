@@ -6,7 +6,8 @@ import { ActivityEvent, LiveEvent } from '../../core/api-types';
 import { ApiService } from '../../core/api.service';
 import { EventsService } from '../../core/events.service';
 import { t } from '../../core/i18n';
-import { formatAbsolute, formatWhen } from '../../shared/format';
+import { firstLine, formatAbsolute, formatWhen } from '../../shared/format';
+import { principal } from '../../shared/principal';
 import { CORRAL_UI, Pages } from '../../shared/ui';
 
 /**
@@ -171,7 +172,7 @@ export class ActivityPage {
   }
 
   protected actor(event: ActivityEvent): string {
-    return (event.kind === 'operation' ? event.created_by : event.principal) ?? '—';
+    return event.kind === 'operation' ? principal(event.created_by ?? '—') : (event.principal ?? '—');
   }
 
   protected origin(event: ActivityEvent): string {
@@ -179,7 +180,7 @@ export class ActivityPage {
     if (event.kind === 'operation') {
       const statuses: Record<string, string> = words.operationStatus;
       const status = statuses[event.status ?? ''] ?? event.status;
-      return `${words.operation(event.id, status)}${event.error ? ' · ' + event.error : ''}`;
+      return `${words.operation(event.id, status)}${event.error ? ' · ' + firstLine(event.error) : ''}`;
     }
     const outcomes: Record<string, string> = words.outcome;
     const outcome = outcomes[event.outcome ?? ''] ?? event.outcome;

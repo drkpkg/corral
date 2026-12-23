@@ -1,5 +1,5 @@
-import { Backup } from '../../core/api-types';
-import { BackupApi, BackupFeed, POLL_MS } from './backup-feed';
+import { Backup, StackSchedule } from '../../core/api-types';
+import { BackupApi, BackupFeed, POLL_MS, changing } from './backup-feed';
 
 const STORED = { id: 'b1', status: 'stored', operation: 7 } as Backup;
 
@@ -36,6 +36,18 @@ describe('the backup list', () => {
 
     expect(feed.view()?.backups[0].status).toBe('readable');
     expect(api.stackBackups).toHaveBeenCalledTimes(2);
+  });
+
+  it('follows a deletion and a scheduled run, but not what will not end by itself', () => {
+    const deleting = { ...STORED, status: 'deleting', deletable: false } as Backup;
+    const waiting = { due_at: '2026-12-24T07:00:00Z', reason: 'operation 12', refused: false, operation: 12 };
+    const schedule = (more: Partial<StackSchedule>) => ({ backups: [STORED], schedule: { running: null, waiting: null, ...more } as StackSchedule });
+    expect(changing({ backups: [deleting] })).toBe(true);
+    expect(changing(schedule({ running: { due_at: waiting.due_at, operation: 9 } }))).toBe(true);
+    expect(changing(schedule({ waiting }))).toBe(true);
+    // A deletion that failed stays `deleting`, and a refused run waits for a person.
+    expect(changing({ backups: [{ ...deleting, deletable: true }] })).toBe(false);
+    expect(changing(schedule({ waiting: { ...waiting, refused: true } }))).toBe(false);
   });
 
   it('reads no more once stopped', async () => {

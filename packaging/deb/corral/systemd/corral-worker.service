@@ -11,6 +11,8 @@ Group=corral
 EnvironmentFile=/etc/corral/corral.env
 Environment=KRB5_CONFIG=/etc/krb5.conf
 WorkingDirectory=/opt/corral/backend
+# It also keeps the schedule of backups (ADR 0020), and queues what is due for
+# corral-worker-long.service.
 ExecStart=/opt/corral/venv/bin/python3 /opt/corral/backend/worker.py operations
 # A stop waits for the running step: steps converge, but finishing one beats resuming it.
 KillSignal=SIGINT

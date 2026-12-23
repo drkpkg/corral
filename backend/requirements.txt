@@ -15,6 +15,10 @@ PyYAML==6.0.3
 jsonschema==4.26.0
 # Operations run on RQ (ADR 0003, ADR 0005): backend/worker.py.
 rq==2.12.0
+# The schedule of backups (ADR 0020): shared/cron.py. rq brings croniter too, unpinned.
+croniter==6.2.4
+# Time zones, where the host has no zoneinfo files.
+tzdata==2026.6
 # The terminal (ADR 0015): the browser's websocket in, Incus's websocket out.
 flask-sock==0.7.0
 websockets==17.2
