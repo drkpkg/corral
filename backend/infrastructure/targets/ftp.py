@@ -124,6 +124,7 @@ class FtpTarget:
 
     def _size(self, ftp, path: str) -> int:
         full = self._full(path)
+        ftp.voidcmd("TYPE I")           # a listing leaves the connection in ASCII
         try:
             size = ftp.size(full)
         except ftplib.error_perm as error:

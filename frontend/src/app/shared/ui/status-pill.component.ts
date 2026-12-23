@@ -45,6 +45,10 @@ const LOOKS: { [K in keyof Messages['status']]: { [S in keyof Messages['status']
     failed: ['danger', 'cross'], unknown: ['unknown', 'ring'], skipped: ['neutral', 'square'],
   },
   plan: { ready: ['info', 'pause'], applied: ['success', 'check'], stale: ['neutral', 'square'] },
+  backup: {
+    running: ['info', 'spin'], stored: ['info', 'dot'], readable: ['success', 'check'],
+    failed: ['danger', 'cross'], unknown: ['unknown', 'ring'],
+  },
 };
 
 const TONE_CLASSES: Record<Tone, string> = {

@@ -7,6 +7,7 @@ import json
 
 import pytest
 
+from domains.operations import runner
 from domains.operations.models import Operation, OperationStep
 from domains.stacks import actions, service
 from domains.stacks.models import Stack, StackSecret
@@ -487,7 +488,7 @@ def test_resume_refuses_a_finished_operation(api, put, plan, apply):
 
 def _abandoned(stacks_app, plan, apply, monkeypatch):
     """An applied plan whose job never ran, as if the worker died before or during it."""
-    monkeypatch.setattr(service, "_enqueue", lambda operation: None)
+    monkeypatch.setattr(runner, "queue", lambda operation: None)
     operation = apply(plan()["id"])
     monkeypatch.undo()
     return operation["id"]
@@ -534,12 +535,12 @@ def test_resume_is_refused_while_a_worker_holds_the_operation(api, put, plan, ap
         assert response.status_code == 409
         assert response.get_json()["title"] == "Being run"
         with stacks_app.app_context():
-            assert service.resume_abandoned() == []
+            assert runner.resume_abandoned() == []
     finally:
         with stacks_app.app_context():
             get_redis().delete(f"corral:operation:{operation_id}")
     with stacks_app.app_context():
-        assert service.resume_abandoned() == [operation_id]
+        assert runner.resume_abandoned() == [operation_id]
         assert db.session.get(Operation, operation_id).status == "completed"
 
 
@@ -549,20 +550,20 @@ def test_the_operation_lock_is_short_and_released(put, plan, apply, stacks_app):
     operation = apply(plan()["id"])
     with stacks_app.app_context():
         assert not get_redis().exists(f"corral:operation:{operation['id']}")
-    assert service.LOCK_TTL <= 60 and service.LOCK_RENEW < service.LOCK_TTL / 2
+    assert runner.LOCK_TTL <= 60 and runner.LOCK_RENEW < runner.LOCK_TTL / 2
 
 
 def test_a_living_worker_keeps_its_lock(stacks_app, monkeypatch):
     import time
 
     from infrastructure.redis import get_redis
-    monkeypatch.setattr(service, "LOCK_TTL", 1)
-    monkeypatch.setattr(service, "LOCK_RENEW", 0.2)
+    monkeypatch.setattr(runner, "LOCK_TTL", 1)
+    monkeypatch.setattr(runner, "LOCK_RENEW", 0.2)
     with stacks_app.app_context():
         lock = get_redis().lock("corral:operation:test-renew", timeout=1, blocking=False,
                                 thread_local=False)
         assert lock.acquire()
-        renewer = service._Renewer(lock)
+        renewer = runner.Renewer(lock)
         renewer.start()
         time.sleep(1.6)
         assert get_redis().exists("corral:operation:test-renew")   # renewed past its TTL

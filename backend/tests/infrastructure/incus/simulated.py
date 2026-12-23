@@ -10,9 +10,11 @@ so a wait times out), `vanish` (descriptions whose operation is gone when waited
 (a function of instance and command returning (exit code, stderr) or None to fall through).
 """
 
+import io
 import itertools
 import json
 import re
+import tarfile
 import uuid
 
 import httpx
@@ -100,6 +102,7 @@ class SimulatedIncus:
         self.restored: list[tuple] = []
         self.rebuilt: list[tuple] = []
         self.backups: dict[tuple, list[dict]] = {}
+        self.cut_export = False
         self.fail_create: dict[str, str] = {}
         self.hold: set[str] = set()
         self.vanish: set[str] = set()
@@ -204,6 +207,14 @@ class SimulatedIncus:
             (r"/1\.0/storage-pools/([^/]+)/volumes", "GET", self._list_volumes),
             (r"/1\.0/storage-pools/([^/]+)/volumes", "POST", self._create_volume),
             (r"/1\.0/storage-pools/([^/]+)/volumes/custom/([^/]+)", "GET", self._get_volume),
+            (r"/1\.0/storage-pools/([^/]+)/volumes/custom/([^/]+)/snapshots", "GET",
+             self._list_volume_snapshots),
+            (r"/1\.0/storage-pools/([^/]+)/volumes/custom/([^/]+)/snapshots", "POST",
+             self._create_volume_snapshot),
+            (r"/1\.0/storage-pools/([^/]+)/volumes/custom/([^/]+)/snapshots/([^/]+)", "DELETE",
+             self._delete_volume_snapshot),
+            (r"/1\.0/storage-pools/([^/]+)/volumes/custom/([^/]+)/backups", "POST",
+             self._export_volume),
             (r"/1\.0/storage-pools/([^/]+)/volumes/custom/([^/]+)", "DELETE",
              self._delete_volume),
             (r"/1\.0/storage-pools/([^/]+)/volumes/([^/]+)/([^/]+)/state", "GET",
@@ -362,6 +373,16 @@ class SimulatedIncus:
         key = (self._project(request), pool, body["name"])
         if key in self.volumes:
             return _error(409, "Volume by that name already exists")
+        source = body.get("source") or {}
+        if source.get("type") == "copy":
+            name, _, snapshot = source["name"].partition("/")
+            original = self.volumes.get((key[0], source["pool"], name))
+            if original is None or snapshot not in original.get("snapshots", {}):
+                return _error(404, "Storage volume snapshot not found")
+            self.volumes[key] = {"config": dict(body.get("config") or {}),
+                                 "location": original.get("location", self.member),
+                                 "data": original["snapshots"][snapshot]}
+            return self._operation("Copying storage volume")
         self.volumes[key] = {"config": dict(body.get("config") or {}),
                              "location": request.url.params.get("target", self.member)}
         return _sync({})
@@ -383,6 +404,47 @@ class SimulatedIncus:
                     return _error(400, "The storage volume is still in use")
         del self.volumes[key]
         return _sync({})
+
+    def _list_volume_snapshots(self, request, pool, name):
+        volume = self.volumes.get((self._project(request), pool, name))
+        if volume is None:
+            return _error(404, "Storage volume not found")
+        return _sync([{"name": f"{name}/{s}"} for s in volume.get("snapshots", {})])
+
+    def _create_volume_snapshot(self, request, pool, name):
+        volume = self.volumes.get((self._project(request), pool, name))
+        if volume is None:
+            return _error(404, "Storage volume not found")
+        volume.setdefault("snapshots", {})[json.loads(request.content)["name"]] = \
+            volume.get("data", b"")
+        return self._operation("Creating storage volume snapshot")
+
+    def _delete_volume_snapshot(self, request, pool, name, snapshot):
+        volume = self.volumes.get((self._project(request), pool, name))
+        if volume is None or snapshot not in volume.get("snapshots", {}):
+            return _error(404, "Storage volume snapshot not found")
+        del volume["snapshots"][snapshot]
+        return self._operation("Deleting storage volume snapshot")
+
+    def _export_volume(self, request, pool, name):
+        """`direct_backup`: the answer is the archive. `self.cut_export` ends it early with the
+        same 200, as Incus 7.8 did for a btrfs snapshot (lab, 2026-12-23)."""
+        volume = self.volumes.get((self._project(request), pool, name))
+        if volume is None:
+            return _error(404, "Storage volume not found")
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w") as tar:
+            index = tarfile.TarInfo("backup/index.yaml")
+            tar.addfile(index)
+            root = tarfile.TarInfo("backup/volume")
+            root.type = tarfile.DIRTYPE
+            tar.addfile(root)
+            data = tarfile.TarInfo("backup/volume/data")
+            data.size = len(volume.get("data", b""))
+            tar.addfile(data, io.BytesIO(volume.get("data", b"")))
+        archive = out.getvalue()
+        return httpx.Response(200, content=archive[:1024] if self.cut_export else archive,
+                              headers={"Content-Type": "application/octet-stream"})
 
     def _volume_state(self, request, pool, type_, name):
         project = self._project(request)

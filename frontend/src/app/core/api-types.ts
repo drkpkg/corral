@@ -276,11 +276,15 @@ export interface OperationStep {
   finished_at: string | null;
 }
 
+/** `backup` freezes the volumes, `backup-store` sends them (ADR 0020). */
+export type OperationKind = 'apply' | 'delete' | 'backup' | 'backup-store' | 'backup-check';
+
 export interface Operation {
   id: number;
-  kind: 'apply' | 'delete';
+  kind: OperationKind;
   status: string;
-  plan: string;
+  /** null for the backup kinds. */
+  plan: string | null;
   stack: string | null;
   error: string | null;
   created_by: string;
@@ -588,7 +592,7 @@ export interface ActivityEvent {
   id?: number;
   stack?: string | null;
   status?: string;
-  operation_kind?: 'apply' | 'delete';
+  operation_kind?: OperationKind;
   created_by?: string;
   error?: string | null;
 }
@@ -740,4 +744,34 @@ export interface NewBackupTarget {
   prefix: string;
   encrypted: boolean;
   settings: Record<string, SettingValue>;
+}
+
+export interface Backup {
+  id: string;
+  stack: string;
+  target: string;
+  encrypted: boolean;
+  /** `stored`: all of it is on the target. `readable`: corral read it all back and it matched. */
+  status: 'running' | 'stored' | 'readable' | 'failed' | 'unknown';
+  revision: number;
+  volumes: { name: string; bytes: number | null; sha256: string | null }[];
+  /** The size of the volumes' archives. */
+  bytes_read: number | null;
+  /** What was sent after deduplication. */
+  bytes_added: number | null;
+  error: string | null;
+  check_error: string | null;
+  readable_at: string | null;
+  /** It is being read back now. Its status stays what it was until that ends. */
+  checking: boolean;
+  created_by: string;
+  created_at: string;
+  finished_at: string | null;
+  operation: number | null;
+}
+
+export interface BackupsView {
+  backups: Backup[];
+  /** One stack's list only: the volumes its applied revision marks `backup: true`. */
+  volumes?: string[];
 }

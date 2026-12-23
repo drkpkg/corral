@@ -61,6 +61,8 @@ def observe(incus, stack_id: str, derived: set[tuple[str, str]],
     for kind, listed in ((names.INSTANCE, instances), (names.VOLUME, volumes)):
         for obj in listed:
             described = describe(kind, obj)
+            if described["stack"] == stack_id and _key(obj.get("config"), "backup"):
+                continue            # a backup's own copy, being sent while this plan is made
             if described["stack"] == stack_id:
                 owned.append(described)
             elif (kind, described["name"]) in derived:

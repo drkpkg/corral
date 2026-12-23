@@ -209,13 +209,46 @@ lists FTP among its backends.
 
 1. Targets: the interface, the three adapters, their contract suite, the recovery key and the panel
    page. Built on 2026-12-23.
-2. The engine and backup by hand, up to `readable`.
+2. The engine and backup by hand, up to `readable`. Built on 2026-12-23 ("As built: step 2").
 3. Restore into the same stack and into another.
 4. Schedule and retention.
 5. Verification by restore, then the backup before a delete.
 
 A manifest with `backups` is accepted from step 4. `verify.restore` is refused until step 5.
 
-To measure before the step that needs it: an export and an import on another member through corral's
-own address (2), a rename on a `dir` pool (3), and an ACL that isolates the copy while its probes
-still work (5).
+To measure before the step that needs it: an import on another member through corral's own
+address and a rename on a `dir` pool (3), and an ACL that isolates the copy while its probes still
+work (5).
+
+## As built: step 2
+
+- `BackupEngine` has `store` and `read`. Forget and prune come with retention (step 4).
+- restic runs with `--no-cache`, so what it reads back comes from the target. Its environment has
+  only `PATH`, the repository's address and the password: corral's own holds the key of every
+  stored credential. Its REST server is `backend/infrastructure/restic_server.py`, on a socket in
+  a directory only corral can enter. It ends the command after six failed requests in a row,
+  because restic alone would retry for 15 minutes.
+- A repository is at `<prefix>/<stack name>-<first 8 of the stack's id>`.
+- A backup by hand runs no `pre` command: those are declared under `backups`, which a manifest may
+  carry from step 4.
+- The three operation kinds are `backup` (holds the stack), `backup-store` and `backup-check`. The
+  second is created in the transaction that completes the first, so a worker that dies between
+  them leaves an operation to resume. Neither changes the stack's status.
+- A copy that an interrupted step left is deleted and made again, unless the Incus operation that
+  made it is known to have succeeded: Incus lists a volume before its copy is complete.
+- After a step that failed, the backup's copies and snapshots are removed at once. After one whose
+  end is unknown nothing is touched, and the next backup of the stack removes them.
+- A pool whose driver shares blocks (btrfs, zfs, ceph) needs 1 GiB free. Any other needs twice the
+  volumes' size.
+- A check that could not read the target leaves the backup's level as it was and records why. One
+  that read something different sets it back to `stored`.
+- Deleting a target is refused while an operation uses it, and removes corral's record of its
+  backups.
+- `corral-worker-long.service` runs the `long` queue. A stop gives the worker 20 s and then kills
+  it with restic; the next start resumes the step. Measured in the lab: the backup was stored 58 s
+  after the kill.
+- An upload cut by a kill leaves a `.part` file on an FTP target. Listings skip it. Removing old
+  ones belongs to the prune of step 4, with the snapshots that no description names.
+- The Incus extensions these calls need are in the required list: `custom_volume_backup`,
+  `direct_backup`, `backup_compression_algorithm`, `storage_api_volume_snapshots` and
+  `storage_api_local_volume_handling`.

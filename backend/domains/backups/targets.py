@@ -12,8 +12,9 @@ from datetime import UTC, datetime
 
 from sqlalchemy.dialects.postgresql import insert
 
-from domains.backups.models import RecoveryKey, Target
+from domains.backups.models import Backup, RecoveryKey, Target
 from domains.backups.port import BackupTarget, Field, MissingFile, TargetError, clean_path
+from domains.operations.models import OPEN, Operation
 from infrastructure import targets as kinds
 from infrastructure.database import db
 from shared.encryption import decrypt, encrypt
@@ -95,8 +96,12 @@ def _require_working(kind: str, settings: dict, prefix: str) -> None:
         raise ProblemDetailError(422, "The target did not pass its test", error)
 
 
-def _stored_settings(target: Target) -> dict:
+def stored_settings(target: Target) -> dict:
     return json.loads(decrypt(target.settings_encrypted))
+
+
+def secret_fields(kind: str) -> list[str]:
+    return [f.name for f in kinds.fields(kind) if f.secret]
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -104,7 +109,7 @@ def _iso(value: datetime | None) -> str | None:
 
 
 def describe(target: Target) -> dict:
-    settings = _stored_settings(target)
+    settings = stored_settings(target)
     fields = kinds.fields(target.kind)
     return {
         "name": target.name, "kind": target.kind, "prefix": target.prefix,
@@ -131,7 +136,7 @@ def overview() -> dict:
     }
 
 
-def _find(name: str) -> Target:
+def find(name: str) -> Target:
     target = db.session.execute(
         db.select(Target).filter_by(name=name)).scalar_one_or_none()
     if target is None:
@@ -171,10 +176,10 @@ def create(*, name, kind, prefix, encrypted, settings, principal: str) -> dict:
 
 def update(name: str, given) -> dict:
     """New settings for the same place. A secret that is left out keeps its value."""
-    target = _find(name)
+    target = find(name)
     if not isinstance(given, dict):
         raise _invalid("settings: expected an object")
-    stored = _stored_settings(target)
+    stored = stored_settings(target)
     kept = {f.name: stored.get(f.name) for f in kinds.fields(target.kind)
             if f.secret and not given.get(f.name)}
     settings = _settings(target.kind, {**given, **kept})
@@ -186,16 +191,25 @@ def update(name: str, given) -> dict:
 
 
 def recheck(name: str) -> dict:
-    target = _find(name)
-    target.check_error = _check(target.kind, _stored_settings(target), target.prefix)
+    target = find(name)
+    target.check_error = _check(target.kind, stored_settings(target), target.prefix)
     target.checked_at = datetime.now(UTC)
     db.session.commit()
     return describe(target)
 
 
 def delete(name: str) -> None:
-    """corral forgets the target. The files on it stay."""
-    db.session.delete(_find(name))
+    """corral forgets the target and its backups. The files on it stay."""
+    target = find(name)
+    busy = db.session.execute(db.select(Operation.id).join(
+        Backup, Backup.id == Operation.backup_id).filter(
+        Backup.target_id == target.id, Operation.status.in_(OPEN)).limit(1)).scalar_one_or_none()
+    if busy is not None:
+        raise ProblemDetailError(409, "The target is in use",
+                                 f"Operation {busy} is using it. Wait until it ends.",
+                                 operation=busy)
+    db.session.execute(db.delete(Backup).filter_by(target_id=target.id))
+    db.session.delete(target)
     db.session.commit()
 
 

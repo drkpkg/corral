@@ -10,6 +10,7 @@ returned (ADR 0011, CLAUDE.md).
 from flask import g, jsonify, request
 
 from api import api_v1
+from domains.operations import runner
 from domains.operations.models import Operation
 from domains.stacks import service
 from domains.stacks.models import Plan, Stack, StackRevision
@@ -132,4 +133,4 @@ def get_operation(operation_id):
 @api_v1.post("/operations/<int:operation_id>/resume")
 @require_role("operator")
 def resume_operation(operation_id):
-    return jsonify(service.describe_operation(service.resume(operation_id), steps=True)), 202
+    return jsonify(service.describe_operation(runner.resume(operation_id), steps=True)), 202

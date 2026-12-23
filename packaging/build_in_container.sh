@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds corral's .deb inside ubuntu:26.04 (see build_deb.sh). Mounts: /src (repo, read-only),
-# /out (dist/), /cache (the pinned CPython tarball).
+# /out (dist/), /cache (the pinned CPython tarball and restic).
 #
 # The payload is assembled at its installed path (/opt/corral), because pip writes absolute
 # paths into console-script shebangs, and then copied into the staging tree.
@@ -29,6 +29,9 @@ say "backend requirements (gssapi builds against this image's krb5)"
 # python-build-standalone's sysconfig names clang; this image has gcc.
 CC=gcc LDSHARED="gcc -pthread -shared" \
     "$PY" -m pip install --quiet --retries 5 -r /src/backend/requirements.txt
+say "restic (ADR 0020)"
+install -m 0755 /cache/restic "$ROOT/venv/bin/restic"
+"$ROOT/venv/bin/restic" version
 say "the CLI"
 mkdir -p /tmp/cli
 tar -C /src/cli --exclude=./.venv --exclude='*.egg-info' --exclude=./build -cf - . \

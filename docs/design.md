@@ -127,7 +127,22 @@ not a picture.
 
 ## Copias
 
-`/backups` manages backup targets (ADR 0020). No stack can be backed up yet, and the page says so.
+`/backups` manages backup targets and lists every stack's backups under them (ADR 0020). A stack's
+page lists its own and takes one by hand; an ingress stack has no section. Restoring from the panel
+does not exist yet, and the list says so.
+
+- Both pages use one list (`features/backups/backup-list.component.ts`): date, target, status, size
+  (the volumes' archives), sent (what was new after deduplication), who and the operation, with the
+  stack in front on `/backups`. A failed backup shows its error, and a failed check its own.
+- The statuses are En curso, Guardada (all of it is on the target), Legible (corral read it all back
+  and it matched), Fallida and Desconocida. The heading's tip defines Guardada and Legible.
+- An operator takes a backup from a dialog that names the volumes and asks for the target. A refusal
+  (an open operation, the recovery key not downloaded, no space) is shown there as sent. With no
+  volume marked `backup: true` the section says so and has no button; with no target it links to
+  `/backups`.
+- An operator checks a stored or readable backup, which reads it back whole. The list is read every
+  1.5 s while a backup runs, and while a check's operation is open. A backup does not say that it is
+  being checked, so a reload of the page loses the button's "Comprobando…".
 
 - Each target is one row with its name, type, where it points, whether its backups are encrypted,
   and the last check with its time or its error. A connection that is not encrypted, and a target
@@ -139,7 +154,8 @@ not a picture.
   saves it, so the button stays busy meanwhile.
 - The recovery key shows a warning until an admin downloads it, then who did and when. The key
   goes straight to a file and is never shown.
-- Deleting removes the target from corral and keeps the files on it. It asks for the name.
+- Deleting removes the target from corral, which forgets the backups stored there, and keeps the
+  files on it. It asks for the name.
 - A viewer sees the list and the key's state, with no actions.
 
 ## Imágenes

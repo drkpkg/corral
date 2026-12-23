@@ -261,3 +261,35 @@ def test_an_image_is_pulled_ahead_of_a_create_and_deleted(incus):
         assert pulled[0]["cached"] is False
         result = incus.wait(incus.delete_image(scope, pulled[0]["fingerprint"]), 60)
         assert result.outcome is Outcome.SUCCESS, result.error
+
+
+def test_a_volume_is_snapshotted_copied_and_exported_whole_on_every_member(incus, stack):
+    """What a backup does (ADR 0020). The export of a member is asked through whichever address
+    the client has, so with two members one of them is read through the other."""
+    from domains.backups import archive
+    from infrastructure.incus.ownership import BACKUP_KEY, STACK_KEY
+    owner, copier = Owner(stack=stack, revision=1, volume="data"), Owner(
+        stack=stack, revision=1, backup="lab")
+    for member in incus.members():
+        scope = incus.scope("default", target=member["server_name"])
+        name, copy = _name("lab-vol"), _name("lab-copy")
+        incus.create_volume(scope, owner, POOL, name, size="64MiB")
+        try:
+            assert incus.wait(incus.snapshot_volume(scope, owner, POOL, name, "s1"),
+                              60).outcome is Outcome.SUCCESS
+            assert incus.volume_snapshots(scope, POOL, name) == ["s1"]
+            assert incus.wait(incus.copy_volume_snapshot(scope, copier, POOL, name, "s1", copy),
+                              120).outcome is Outcome.SUCCESS
+            config = incus.get_volume(scope, POOL, copy).config
+            assert config[STACK_KEY] == stack and config[BACKUP_KEY] == "lab"
+            assert "user.corral.volume" not in config
+            assert archive.copy(incus.export_volume(scope, copier, POOL, copy)).bytes > 1024
+            with pytest.raises(OwnershipError):
+                incus.delete_volume(scope, Owner(stack=stack, revision=1, backup="other"),
+                                    POOL, copy)
+            assert incus.wait(incus.delete_volume_snapshot(scope, owner, POOL, name, "s1"),
+                              60).outcome is Outcome.SUCCESS
+        finally:
+            if incus.find_volume(scope, POOL, copy) is not None:
+                incus.delete_volume(scope, copier, POOL, copy)
+            incus.delete_volume(scope, owner, POOL, name)

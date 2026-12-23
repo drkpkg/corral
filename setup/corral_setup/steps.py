@@ -682,7 +682,7 @@ class Service(Step):
         health = self._healthy(ctx) if "corral.service" not in stopped else None
         if health and health.get("status") == "ok" and not stopped:
             return Finding("present", f"https://{ctx.panel_fqdn}:{PANEL_PORT} answers "
-                           f"(version {health.get('version')}), and the worker runs")
+                           f"(version {health.get('version')}), and the workers run")
         why = f"{', '.join(stopped)} not active" if stopped else "corral.service is not answering"
         return Finding("absent", why, [Action(
             f"enable and start {' and '.join(SERVICES)}, then wait for /api/v1/health",

@@ -1,3 +1,5 @@
+import type { OperationKind } from '../../api-types';
+
 /** Stacks, their editor, plans and operations (features/stacks, plans, operations). */
 export const es = {
   list: {
@@ -15,8 +17,10 @@ export const es = {
     planRevision: (revision: number) => `Planificar revisión ${revision}`,
     lastOperation: 'Última operación',
     operation: 'Operación',
-    kindDelete: 'borrado',
-    kindApply: 'aplicar',
+    operationKinds: {
+      apply: 'aplicar', delete: 'borrado', backup: 'copia', 'backup-store': 'envío de la copia',
+      'backup-check': 'comprobación de la copia',
+    } satisfies Record<OperationKind, string>,
     neverApplied: 'Nunca aplicado.',
     routes: 'Rutas',
     routesTip: 'Cada nombre tiene que resolver a la IP del miembro (DNS o /etc/hosts).',
@@ -81,8 +85,10 @@ export const en: typeof es = {
     planRevision: (revision) => `Plan revision ${revision}`,
     lastOperation: 'Last operation',
     operation: 'Operation',
-    kindDelete: 'delete',
-    kindApply: 'apply',
+    operationKinds: {
+      apply: 'apply', delete: 'delete', backup: 'backup', 'backup-store': 'backup upload',
+      'backup-check': 'backup check',
+    },
     neverApplied: 'Never applied.',
     routes: 'Routes',
     routesTip: 'Each name must resolve to the member’s IP (DNS or /etc/hosts).',

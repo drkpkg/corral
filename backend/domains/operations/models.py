@@ -20,7 +20,7 @@ STEP_STATUSES = ("pending", "running", "succeeded", "failed", "unknown", "skippe
 
 
 class Operation(db.Model):
-    """An applied plan: one step per action, run in order by the dispatcher
+    """An applied plan, or a backup: one step per action, run in order by the dispatcher
     (domains/operations/dispatcher.py). It names its stack and settles the stack's status on
     every outcome (ADR 0005, rule 6)."""
 
@@ -28,8 +28,10 @@ class Operation(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     stack_id = db.Column(db.String(36), db.ForeignKey("stack.id"), nullable=False, index=True)
-    plan_id = db.Column(db.String(36), db.ForeignKey("plan.id"), nullable=False, unique=True)
-    kind = db.Column(db.String(16), nullable=False)             # apply | delete
+    plan_id = db.Column(db.String(36), db.ForeignKey("plan.id"), unique=True)   # None: a backup
+    backup_id = db.Column(db.String(36), db.ForeignKey("backup.id", ondelete="SET NULL"),
+                          index=True)
+    kind = db.Column(db.String(16), nullable=False)             # operations/runner.py JOBS
     status = db.Column(db.String(16), nullable=False, default="pending")
     error = db.Column(db.Text)                                  # redacted
     created_by = db.Column(db.String(255), nullable=False)

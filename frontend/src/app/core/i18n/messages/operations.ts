@@ -1,8 +1,15 @@
+import type { OperationKind } from '../../api-types';
+
 /** An operation (features/operations). */
 export const es = {
   heading: (id: number) => `Operación ${id}`,
-  eyebrowDelete: (stack: string) => `borrado de ${stack}`,
-  eyebrowApply: (stack: string) => `aplicar ${stack}`,
+  eyebrows: {
+    apply: (stack: string) => `aplicar ${stack}`,
+    delete: (stack: string) => `borrado de ${stack}`,
+    backup: (stack: string) => `copia de ${stack}`,
+    'backup-store': (stack: string) => `envío de la copia de ${stack}`,
+    'backup-check': (stack: string) => `comprobación de una copia de ${stack}`,
+  } satisfies Record<OperationKind, (stack: string) => string>,
   goToStack: 'Ir al stack',
   madeBy: (who: string) => `Hecha por ${who}`,
   finished: (when: string) => `terminó ${when}`,
@@ -14,6 +21,7 @@ export const es = {
   unknownResult: 'Resultado desconocido.',
   unknownExplained:
     'Desconocido no es fallido: algo no se pudo confirmar a tiempo. Planifica de nuevo desde el stack: el plan propone solo lo que falta.',
+  unknownBackup: 'No se pudo confirmar el resultado a tiempo.',
   resume: 'Reanudar',
   resumeHint: 'Si el worker murió, retoma donde quedó.',
   readFailed: 'No se pudo leer la operación.',
@@ -22,8 +30,13 @@ export const es = {
 
 export const en: typeof es = {
   heading: (id) => `Operation ${id}`,
-  eyebrowDelete: (stack) => `delete ${stack}`,
-  eyebrowApply: (stack) => `apply ${stack}`,
+  eyebrows: {
+    apply: (stack) => `apply ${stack}`,
+    delete: (stack) => `delete ${stack}`,
+    backup: (stack) => `backup of ${stack}`,
+    'backup-store': (stack) => `backup upload of ${stack}`,
+    'backup-check': (stack) => `backup check of ${stack}`,
+  },
   goToStack: 'Go to stack',
   madeBy: (who) => `Made by ${who}`,
   finished: (when) => `finished ${when}`,
@@ -35,6 +48,7 @@ export const en: typeof es = {
   unknownResult: 'Unknown result.',
   unknownExplained:
     'Unknown is not failed: something could not be confirmed in time. Plan again from the stack: the plan proposes only what is missing.',
+  unknownBackup: 'The result could not be confirmed in time.',
   resume: 'Resume',
   resumeHint: 'If the worker died, picks up where it left off.',
   readFailed: 'Could not read the operation.',

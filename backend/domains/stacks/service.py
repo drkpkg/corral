@@ -5,23 +5,16 @@ the stack when its operation ends. The API and the CLI both come through here.
 
 import secrets as random
 import string
-import threading
-import uuid
 from datetime import UTC, datetime
 
-from flask import current_app
-from redis.exceptions import LockError
-
 from domains.cluster.connection import incus_for, registered_cluster
-from domains.operations import dispatcher
-from domains.operations.models import OPEN, Operation, OperationStep
+from domains.operations import dispatcher, runner
+from domains.operations.models import Operation, OperationStep
 from domains.stacks import manifest as manifests
 from domains.stacks import names, planner
 from domains.stacks.actions import ACTIONS
 from domains.stacks.models import Plan, Stack, StackRevision, StackSecret
 from infrastructure.database import db
-from infrastructure.queue import enqueue
-from infrastructure.redis import get_redis
 from shared.encryption import decrypt, encrypt
 from shared.problem_details import ProblemDetailError
 
@@ -30,12 +23,6 @@ ALPHABETS = {
     "hex": "0123456789abcdef",
     "base64url": string.ascii_letters + string.digits + "-_",
 }
-JOB_MARGIN = 300
-# The lock that says a worker is running an operation lives LOCK_TTL seconds and is renewed every
-# LOCK_RENEW while the worker lives. A killed worker's lock is gone LOCK_TTL seconds later, and
-# the operation can be resumed (measured in the lab: a SIGKILLed worker, PLAN 2).
-LOCK_TTL = 30
-LOCK_RENEW = 10
 
 
 def _now():
@@ -181,7 +168,7 @@ def set_secret(stack_name: str, secret_name: str, value: str, principal: str) ->
     return row
 
 
-def _secret_values(stack_id: str) -> dict:
+def secret_values(stack_id: str) -> dict:
     return {row.name: decrypt(row.value_encrypted) for row in db.session.execute(
         db.select(StackSecret).filter_by(stack_id=stack_id)).scalars() if row.value_encrypted}
 
@@ -227,13 +214,9 @@ def apply_plan(plan_id: str, principal: str) -> Operation:
         raise ProblemDetailError(409, "Plan not ready", f"This plan is {plan.status}.")
     if stack.status == "deleted":
         raise ProblemDetailError(409, "Stack deleted", f"{stack.name} was deleted.")
-    running = db.session.execute(db.select(Operation).filter(
-        Operation.stack_id == stack.id, Operation.status.in_(OPEN))).scalar_one_or_none()
-    if running is not None:
-        raise ProblemDetailError(409, "An operation is open",
-                                 f"Operation {running.id} on {stack.name} is {running.status}; "
-                                 f"one operation per stack at a time (ADR 0005).",
-                                 operation=running.id)
+    runner.refuse_if_open(stack)
+    if plan.kind == "delete":
+        runner.refuse_if_open(stack, holds_stack=False)     # a backup is being sent or read
     cluster = registered_cluster()
     with incus_for(cluster) as incus:
         try:
@@ -254,83 +237,16 @@ def apply_plan(plan_id: str, principal: str) -> Operation:
                           created_by=principal)
     db.session.add(operation)
     db.session.flush()
-    for position, action in enumerate(plan.document["actions"]):
-        db.session.add(OperationStep(operation_id=operation.id, position=position,
-                                     action=action["action"], target=action["target"],
-                                     params=action["params"], summary=action["summary"][:255],
-                                     timeout_seconds=action["timeout"]))
+    runner.add_steps(operation, plan.document["actions"])
     if plan.kind == "apply" and not stack.member:
         stack.member = plan.member          # picked once, at create time (ADR 0008)
     stack.status = "applying" if plan.kind == "apply" else "deleting"
     plan.status = "applied"
     db.session.commit()
     operation_id = operation.id
-    _enqueue(operation)
+    runner.queue(operation)
     # An inline job (tests) ends by removing the session; read the operation afresh.
     return db.session.get(Operation, operation_id)
-
-
-def _job_timeout(operation: Operation) -> int:
-    budget = db.session.execute(db.select(db.func.sum(OperationStep.timeout_seconds)).filter_by(
-        operation_id=operation.id)).scalar() or 0
-    return int(budget) + JOB_MARGIN
-
-
-def _enqueue(operation: Operation) -> None:
-    operation_id, timeout = operation.id, _job_timeout(operation)
-    enqueue("domains.stacks.service:run_operation", operation_id,
-            job_id=f"operation-{operation_id}-{uuid.uuid4().hex[:8]}", job_timeout=timeout)
-
-
-def _lock_key(operation_id: int) -> str:
-    return f"corral:operation:{operation_id}"
-
-
-def being_run(operation_id: int) -> bool:
-    return bool(get_redis().exists(_lock_key(operation_id)))
-
-
-def resume(operation_id: int) -> Operation:
-    """Queue an open operation again, after a worker died with it (steps converge, and a step
-    that recorded an Incus operation waits on that one instead of starting another)."""
-    operation = db.session.get(Operation, operation_id)
-    if operation is None:
-        raise ProblemDetailError(404, "No such operation", f"No operation {operation_id}.")
-    if operation.status not in OPEN:
-        raise ProblemDetailError(409, "Operation finished", f"It is {operation.status}.")
-    if being_run(operation_id):
-        raise ProblemDetailError(409, "Being run",
-                                 f"A worker holds operation {operation_id}. A dead worker's "
-                                 f"hold ends {LOCK_TTL} s after it died; try again then.")
-    _enqueue(operation)
-    return db.session.get(Operation, operation_id)
-
-
-def resume_abandoned() -> list[int]:
-    """Every open operation no worker holds, queued again. The worker runs this when it starts,
-    once a dead predecessor's locks have expired (backend/worker.py)."""
-    resumed = []
-    for operation in db.session.execute(db.select(Operation).filter(
-            Operation.status.in_(OPEN)).order_by(Operation.id)).scalars().all():
-        if not being_run(operation.id):
-            _enqueue(operation)
-            resumed.append(operation.id)
-    return resumed
-
-
-class _Renewer(threading.Thread):
-    """Keeps the operation's lock alive while this process runs it."""
-
-    def __init__(self, lock):
-        super().__init__(daemon=True)
-        self.lock, self.stop = lock, threading.Event()
-
-    def run(self):
-        while not self.stop.wait(LOCK_RENEW):
-            try:
-                self.lock.extend(LOCK_TTL, replace_ttl=True)
-            except LockError:
-                return
 
 
 # -- running and settling -----------------------------------------------------------------------
@@ -353,35 +269,25 @@ def settle(operation: Operation) -> None:
 
 
 def run_operation(operation_id: int) -> str:
-    """The job (infrastructure/queue.py). One run per operation at a time."""
+    """The job (domains/operations/runner.py)."""
     operation = db.session.get(Operation, operation_id)
     if operation is None:
         return "missing"
-    # thread_local=False: the renewer thread extends a lock this thread took.
-    lock = get_redis().lock(_lock_key(operation_id), timeout=LOCK_TTL, blocking=False,
-                            thread_local=False)
-    if not lock.acquire():
-        current_app.logger.warning("operation %s is already being run", operation_id)
-        return "locked"
-    renewer = _Renewer(lock)
-    renewer.start()
-    try:
-        stack = db.session.get(Stack, operation.stack_id)
-        plan = db.session.get(Plan, operation.plan_id)
-        revision = plan.revision or stack.applied_revision or stack.latest_revision
-        values = _secret_values(stack.id)
-        with incus_for(registered_cluster()) as incus:
-            return dispatcher.run(operation.id, actions=ACTIONS, incus=incus,
-                                  extras={"stack": stack.id, "revision": revision,
-                                          "secrets": lambda: values},
-                                  settle=settle, secrets=list(values.values()))
-    finally:
-        renewer.stop.set()
+    with runner.held(operation_id) as ours:
+        if not ours:
+            return "locked"
         try:
-            lock.release()
-        except LockError:
-            current_app.logger.warning("operation %s outlived its lock", operation_id)
-        db.session.remove()
+            stack = db.session.get(Stack, operation.stack_id)
+            plan = db.session.get(Plan, operation.plan_id)
+            revision = plan.revision or stack.applied_revision or stack.latest_revision
+            values = secret_values(stack.id)
+            with incus_for(registered_cluster()) as incus:
+                return dispatcher.run(operation.id, actions=ACTIONS, incus=incus,
+                                      extras={"stack": stack.id, "revision": revision,
+                                              "secrets": lambda: values},
+                                      settle=settle, secrets=list(values.values()))
+        finally:
+            db.session.remove()
 
 
 # -- what the API shows -------------------------------------------------------------------------
@@ -398,7 +304,8 @@ def describe_stack(stack: Stack, *, full: bool = False) -> dict:
                                  "set": s.value_encrypted is not None, "set_by": s.set_by,
                                  "set_at": s.set_at.isoformat() if s.set_at else None}
                                 for s in secret_rows(stack)]
-        last = db.session.execute(db.select(Operation).filter_by(stack_id=stack.id)
+        last = db.session.execute(db.select(Operation).filter(
+            Operation.stack_id == stack.id, Operation.plan_id.is_not(None))
                                   .order_by(Operation.id.desc()).limit(1)).scalar_one_or_none()
         described["last_operation"] = describe_operation(last) if last else None
         described["routes"] = (_declared_routes(stack, revision_of(stack).normalized)

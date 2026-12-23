@@ -1,7 +1,7 @@
 """
-RQ on corral's Redis (ADR 0003). Phase 2 has one queue, `operations`, run by
-`corral-worker.service` (backend/worker.py). Long work (backups, volume copies) will get the
-`long` queue and never goes on `operations`.
+RQ on corral's Redis (ADR 0003). `operations` is run by `corral-worker.service` and `long`
+(backups) by `corral-worker-long.service` (backend/worker.py). Long work never goes on
+`operations`.
 
 The RQ connection has no socket timeout: a worker blocks on Redis for minutes at a time, which
 the app's own client (2 s timeouts, infrastructure/redis.py) would cut.
@@ -15,6 +15,7 @@ import redis
 from flask import current_app
 
 OPERATIONS = "operations"
+LONG = "long"
 INLINE = "corral_inline_jobs"
 _EXTENSION = "corral_rq_redis"
 

@@ -90,6 +90,15 @@ def test_the_listing_goes_down_and_stays_inside_the_directory(target):
     assert "data/a/1" not in [e.path for e in target.list("data")]
 
 
+def test_a_listing_does_not_change_how_the_next_file_is_read(target):
+    data = b"\n\r\n" * 500
+    target.put("keys/one", data)
+    assert list(target.list("keys")) == [Entry("keys/one", len(data))]
+    assert target.size("keys/one") == len(data)
+    list(target.list("keys"))
+    assert target.get("keys/one") == data
+
+
 def test_a_directory_that_does_not_exist_is_empty(target):
     assert list(target.list("never/made")) == []
 

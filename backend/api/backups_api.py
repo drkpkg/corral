@@ -1,9 +1,9 @@
-"""/api/v1/backups: the targets backups go to, and the recovery key (ADR 0020)."""
+"""/api/v1/backups: backups, the targets they go to, and the recovery key (ADR 0020)."""
 
 from flask import g, jsonify, request
 
 from api import api_v1
-from domains.backups import targets
+from domains.backups import service, targets
 from shared.auth import require_role
 from shared.problem_details import ProblemDetailError
 
@@ -56,3 +56,27 @@ def download_backup_recovery_key():
     response = jsonify({"recovery_key": targets.download_recovery_key(g.principal.name)})
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+@api_v1.get("/backups")
+@require_role("viewer")
+def list_backups():
+    return jsonify({"backups": service.every()})
+
+
+@api_v1.get("/stacks/<name>/backups")
+@require_role("viewer")
+def stack_backups(name):
+    return jsonify(service.of_stack(name))
+
+
+@api_v1.post("/stacks/<name>/backups")
+@require_role("operator")
+def take_backup(name):
+    return jsonify(service.take(name, _body().get("target"), g.principal.name)), 202
+
+
+@api_v1.post("/backups/<backup_id>/check")
+@require_role("operator")
+def check_backup(backup_id):
+    return jsonify(service.check(backup_id, g.principal.name)), 202

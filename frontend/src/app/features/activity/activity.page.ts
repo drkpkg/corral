@@ -154,7 +154,7 @@ export class ActivityPage {
   protected title(event: ActivityEvent): string {
     const words = t().activity;
     if (event.kind === 'operation') {
-      return event.operation_kind === 'delete' ? words.stackDelete : words.stackApply;
+      return words.operationKinds[event.operation_kind!];
     }
     if (event.kind === 'member') {
       const titles: Record<string, string> = words.memberActions;

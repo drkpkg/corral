@@ -1,0 +1,29 @@
+[Unit]
+Description=corral worker for long work: backups, from the `long` queue (ADR 0003, ADR 0020)
+After=network-online.target postgresql.service corral-redis.service corral.service
+Wants=network-online.target corral-redis.service
+ConditionPathExists=/etc/corral/corral.env
+
+[Service]
+Type=simple
+User=corral
+Group=corral
+EnvironmentFile=/etc/corral/corral.env
+Environment=KRB5_CONFIG=/etc/krb5.conf
+WorkingDirectory=/opt/corral/backend
+ExecStart=/opt/corral/venv/bin/python3 /opt/corral/backend/worker.py long
+# Only the worker gets the signal, so restic is not cancelled by it. A backup may need hours: past
+# the limit both are killed, and the next start resumes the step (domains/operations/runner.py).
+KillMode=mixed
+KillSignal=SIGINT
+TimeoutStopSec=20
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/corral
+
+[Install]
+WantedBy=multi-user.target

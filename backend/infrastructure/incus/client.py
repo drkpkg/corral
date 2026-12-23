@@ -23,6 +23,7 @@ import os
 import re
 import ssl
 import tempfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from urllib.parse import quote
 
@@ -865,6 +866,57 @@ class IncusClient:
         path = self._volume_path(pool, name)
         self._owned("volume", name, path, scope, owner)
         self._call("DELETE", path, scope=scope)
+
+    def volume_snapshots(self, scope: Scope, pool: str, name: str) -> list[str]:
+        listed = self._call("GET", f"{self._volume_path(pool, name)}/snapshots", scope=scope,
+                            params={"recursion": 1}).data or []
+        return [s["name"].rpartition("/")[2] for s in listed]
+
+    def snapshot_volume(self, scope: Scope, owner: Owner, pool: str, name: str,
+                        snapshot: str) -> Operation:
+        path = self._volume_path(pool, name)
+        self._owned("volume", name, path, scope, owner)
+        return self._call("POST", f"{path}/snapshots", scope=scope, json={"name": snapshot})
+
+    def delete_volume_snapshot(self, scope: Scope, owner: Owner, pool: str, name: str,
+                               snapshot: str) -> Operation:
+        path = self._volume_path(pool, name)
+        self._owned("volume", name, path, scope, owner)
+        return self._call("DELETE", f"{path}/snapshots/{_seg(snapshot)}", scope=scope)
+
+    def copy_volume_snapshot(self, scope: Scope, owner: Owner, pool: str, name: str,
+                             snapshot: str, copy: str) -> Operation:
+        """A new volume from a snapshot, with `owner`'s keys and not the source's."""
+        path = self._volume_path(pool, name)
+        source = self._owned("volume", name, path, scope, owner=Owner(owner.stack, 0))
+        size = source.config.get("size")
+        body = {"name": copy, "type": "custom", "content_type": "filesystem",
+                "config": {**({"size": size} if size else {}), **owner.keys()},
+                "source": {"type": "copy", "pool": pool, "name": f"{name}/{snapshot}",
+                           "volume_only": True}}
+        return self._call("POST", self._volume_path(pool), scope=scope, json=body)
+
+    def export_volume(self, scope: Scope, owner: Owner, pool: str, name: str) -> Iterator[bytes]:
+        """The volume as an uncompressed tar, streamed with nothing kept on the member
+        (`direct_backup`). Incus answers 200 before it knows how it ends: the reader has to
+        check that the archive is whole."""
+        path = self._volume_path(pool, name)
+        self._owned("volume", name, path, scope, owner)
+        response = self._request("POST", f"{path}/backups", scope=scope, stream=True, timeout=3600,
+                                 headers={"Accept": "application/octet-stream"},
+                                 json={"volume_only": True, "optimized_storage": False,
+                                       "compression_algorithm": "none"})
+        try:
+            if response.is_error or "json" in response.headers.get("content-type", ""):
+                response.read()
+                _text(response, path)           # raises
+                raise IncusError(response.status_code, "it did not stream the volume", "POST", path)
+            yield from response.iter_bytes(1 << 20)
+        except httpx.HTTPError as error:
+            raise IncusUnreachable(f"POST {path}/backups: the stream was cut "
+                                   f"({type(error).__name__})") from None
+        finally:
+            response.close()
 
     # -- images --------------------------------------------------------------------------
     # The image cache: what instances were created from, kept until `images.remote_cache_expiry`

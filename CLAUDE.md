@@ -44,7 +44,10 @@ Built so far:
 - the remote image catalog: what images.linuxcontainers.org offers, searched and pulled from the
   Imágenes page (docs/design.md, "Imágenes"). Custom images are a plan with open decisions (PLAN.md).
 - backup targets (ADR 0020, step 1): S3, FTPS and FTP behind `BackupTarget`, tested before they are
-  stored, with the recovery key and the Copias page. No backup is taken yet.
+  stored, with the recovery key and the Copias page.
+- backups by hand (ADR 0020, step 2): restic behind `BackupEngine`, a stack's marked volumes
+  frozen, sent and read back, run by `corral-worker-long` on the `long` queue. Restore, schedule
+  and retention are not built.
 
 The measurements are in `lab/README.md`. The order of the remaining work for the first install is
 the "First install" section of PLAN.md.
@@ -63,6 +66,13 @@ tests start throwaway realms.
 - **Only `backend/infrastructure/incus/` talks to Incus**, over its REST API with the cluster's
   client certificate. Never through the `incus` CLI and never through `subprocess` (ADR 0002). The
   project and the target are injected there, once.
+- **Only `backend/infrastructure/restic.py` runs a process**, and only restic (ADR 0020). Its
+  password goes in the environment and its data through a pipe, never in argv. It gets none of
+  corral's own environment.
+- **An archive from Incus is whole only when corral has seen its end.** Incus answers 200 before
+  it reads the volume (ADR 0020). `domains/backups/archive.py` is the check.
+- **A backup's copies carry `user.corral.backup`**, and its steps reach a volume only through an
+  owner that names the backup. A plan does not count them as the stack's volumes.
 - **Every destructive Incus call re-reads the object's `user.corral.*` keys** and refuses when
   they do not name the stack being operated on (ADR 0009).
 - **Names are derived, never typed**, and a new stack's whole derived name set is checked
@@ -96,7 +106,8 @@ tests start throwaway realms.
 - **Secrets travel in request bodies**, never in argv, URLs or logs. Errors that are broadcast
   are redacted.
 - **One web worker** for Socket.IO, with a Redis message queue.
-- **Long work is never on the `operations` queue.**
+- **Long work is never on the `operations` queue.** It goes on `long`, which has its own worker.
+  Which job and queue run an operation kind is one table, `domains/operations/runner.py`.
 - **Whether an operation is being run is its Redis lock's to say** (30 s, renewed), never RQ's
   job status (ADR 0014).
 - **The panel has no inline script or style**: no component `styles`, no `style="..."`, and

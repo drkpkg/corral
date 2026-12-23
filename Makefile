@@ -20,6 +20,7 @@ install: ## Create the backend and CLI virtualenvs with their pinned dependencie
 	test -d backend/.venv || $(PYTHON) -m venv backend/.venv
 	backend/.venv/bin/pip install -q --upgrade pip
 	backend/.venv/bin/pip install -q -r backend/requirements-dev.txt
+	packaging/fetch_restic.sh backend/.venv/bin/restic
 	backend/.venv/bin/pip install -q -e cli  # the end-to-end sign-in test drives the real CLI
 	test -d cli/.venv || $(PYTHON) -m venv cli/.venv
 	cli/.venv/bin/pip install -q --upgrade pip

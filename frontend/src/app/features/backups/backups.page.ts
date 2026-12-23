@@ -8,6 +8,7 @@ import { AuthService } from '../../core/auth.service';
 import { t } from '../../core/i18n';
 import { formatAbsolute, formatWhen } from '../../shared/format';
 import { CORRAL_UI, Pages, ToastService } from '../../shared/ui';
+import { BackupListComponent } from './backup-list.component';
 import { RecoveryKeyComponent } from './recovery-key.component';
 import { TargetFormComponent } from './target-form.component';
 import { kindLabel, location } from './targets';
@@ -15,11 +16,11 @@ import { kindLabel, location } from './targets';
 /** Where backups go (ADR 0020). Targets belong to the cluster and are managed by admins. */
 @Component({
   selector: 'corral-backups',
-  imports: [FormsModule, RecoveryKeyComponent, TargetFormComponent, ...CORRAL_UI],
+  imports: [FormsModule, BackupListComponent, RecoveryKeyComponent, TargetFormComponent, ...CORRAL_UI],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <corral-page-header [heading]="t().backups.title">
-      <button corralButton type="button" (click)="load()" [busy]="loading()">{{ loading() ? t().common.refreshing : t().common.refresh }}</button>
+      <button corralButton type="button" (click)="refresh()" [busy]="loading()">{{ loading() ? t().common.refreshing : t().common.refresh }}</button>
       @if (auth.can('admin')) {
         <button corralButton="primary" type="button" [disabled]="!view() || form().saving()" (click)="edit(null)">{{ t().backups.add }}</button>
       }
@@ -30,7 +31,6 @@ import { kindLabel, location } from './targets';
         <button corralButton size="sm" type="button" class="ml-auto" (click)="error.set('')">{{ t().common.close }}</button>
       </corral-alert>
     }
-    <corral-alert tone="info">{{ t().backups.notYet }}</corral-alert>
 
     @if (view(); as v) {
       @if (v.recovery_key.exists) {
@@ -116,6 +116,8 @@ import { kindLabel, location } from './targets';
       }
     </section>
 
+    <corral-backup-list [heading]="t().backups.history.allStacks" />
+
     <corral-target-form (saved)="load()" (failed)="error.set($event)" />
 
     <corral-dialog [heading]="t().backups.deleteHeading(deleting()?.name ?? '')" [open]="!!deleting()" (closed)="deleting.set(null)">
@@ -147,6 +149,7 @@ export class BackupsPage {
   protected readonly location = location;
   protected readonly kindLabel = kindLabel;
   protected readonly form = viewChild.required(TargetFormComponent);
+  private readonly list = viewChild.required(BackupListComponent);
 
   protected readonly view = signal<BackupTargetsView | null>(null);
   protected readonly pages = new Pages(computed(() => this.view()?.targets ?? []));
@@ -160,6 +163,11 @@ export class BackupsPage {
 
   constructor() {
     void this.load();
+  }
+
+  protected refresh(): void {
+    void this.load();
+    void this.list().reload();
   }
 
   protected async load(): Promise<void> {
@@ -210,7 +218,7 @@ export class BackupsPage {
       await this.api.deleteBackupTarget(target.name);
       this.deleting.set(null);
       this.toasts.show(t().backups.deleted(target.name));
-      await this.load();
+      this.refresh();
     } catch (error) {
       this.deleteError.set(apiErrorMessage(error, t().backups.deleteFailed));
     } finally {

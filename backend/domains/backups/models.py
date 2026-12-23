@@ -1,3 +1,4 @@
+import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import CheckConstraint
@@ -40,3 +41,27 @@ class RecoveryKey(db.Model):
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=_now)
     downloaded_at = db.Column(db.DateTime(timezone=True))
     downloaded_by = db.Column(db.String(255))
+
+
+class Backup(db.Model):
+    """One backup of a stack on a target. It exists on the target once its description does."""
+
+    __tablename__ = "backup"
+
+    id = db.Column(db.String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    stack_id = db.Column(db.String(36), db.ForeignKey("stack.id"), nullable=False, index=True)
+    target_id = db.Column(db.Integer, db.ForeignKey("backup_target.id"), nullable=False,
+                          index=True)
+    revision = db.Column(db.Integer, nullable=False)
+    # running | stored | readable | failed | unknown
+    status = db.Column(db.String(16), nullable=False, default="running")
+    # One object per volume: name, project, member, pool, source, copy and size from the start;
+    # stored, bytes, sha256 and added once it is on the target.
+    volumes = db.Column(db.JSON, nullable=False)
+    description = db.Column(db.String(64))                      # its id in the repository
+    error = db.Column(db.Text)
+    readable_at = db.Column(db.DateTime(timezone=True))
+    check_error = db.Column(db.Text)                            # None when the last check passed
+    created_by = db.Column(db.String(255), nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=_now)
+    finished_at = db.Column(db.DateTime(timezone=True))

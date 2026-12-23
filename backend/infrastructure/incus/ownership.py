@@ -9,6 +9,7 @@ from infrastructure.incus.errors import OwnershipError
 
 PREFIX = "user.corral."
 STACK_KEY = "user.corral.stack"
+BACKUP_KEY = "user.corral.backup"      # a backup's own copy of a volume (ADR 0020)
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,7 @@ class Owner:
     service: str | None = None
     volume: str | None = None
     slot: str | None = None
+    backup: str | None = None
 
     def keys(self) -> dict:
         keys = {STACK_KEY: self.stack, "user.corral.revision": str(self.revision)}
@@ -29,6 +31,8 @@ class Owner:
             keys["user.corral.volume"] = self.volume
         if self.slot:
             keys["user.corral.slot"] = self.slot
+        if self.backup:
+            keys[BACKUP_KEY] = self.backup
         return keys
 
 
@@ -65,3 +69,5 @@ def check_owner(kind: str, name: str, config: dict, owner: "Owner | Unmanaged") 
         raise OwnershipError(f"{kind} {name} has no {STACK_KEY}: it is not corral's (unmanaged)")
     if holder != owner.stack:
         raise OwnershipError(f"{kind} {name} belongs to stack {holder}, not {owner.stack}")
+    if owner.backup and config.get(BACKUP_KEY) != owner.backup:
+        raise OwnershipError(f"{kind} {name} is not a copy made by backup {owner.backup}")

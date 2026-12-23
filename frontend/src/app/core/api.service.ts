@@ -4,7 +4,9 @@ import { firstValueFrom } from 'rxjs';
 
 import {
   ActivityEvent,
+  Backup,
   BackupTarget,
+  BackupsView,
   BackupTargetsView,
   Cluster,
   ConfigKey,
@@ -101,6 +103,11 @@ export class ApiService {
   checkBackupTarget = (name: string) => this.send<BackupTarget>('POST', `/backups/targets/${enc(name)}/check`);
   deleteBackupTarget = (name: string) => this.send<void>('DELETE', `/backups/targets/${enc(name)}`);
   recoveryKey = () => this.send<{ recovery_key: string }>('POST', '/backups/recovery-key');
+  backups = () => this.get<BackupsView>('/backups');
+  stackBackups = (stack: string) => this.get<BackupsView>(`/stacks/${enc(stack)}/backups`);
+  createStackBackup = (stack: string, target: string) =>
+    this.send<Backup>('POST', `/stacks/${enc(stack)}/backups`, { target });
+  checkStackBackup = (id: string) => this.send<Backup>('POST', `/backups/${enc(id)}/check`);
 
   stacks = () => this.get<{ stacks: Stack[] }>('/stacks');
   stack = (name: string) => this.get<Stack>(`/stacks/${enc(name)}`);

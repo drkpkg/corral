@@ -14,7 +14,7 @@ MANAGE = "/usr/sbin/corral-manage"
 PANEL_PORT = 7443
 INGRESS_PORTS = (9080, 9443)                   # ADR 0007 defaults
 STACK_NETWORK = "incusbr0"                     # the bridge setup creates or finds (ADR 0008)
-SERVICES = ("corral.service", "corral-worker.service")
+SERVICES = ("corral.service", "corral-worker.service", "corral-worker-long.service")
 
 ZABBLY_KEY_URL = "https://pkgs.zabbly.com/key.asc"
 ZABBLY_KEY_FINGERPRINT = "4EFC590696CB15B87C73A3AD82CC8797C838DCFD"   # measured 2026-10-12

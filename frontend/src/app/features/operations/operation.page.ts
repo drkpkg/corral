@@ -31,11 +31,11 @@ const POLL_MS = 1500;
   template: `
     @if (operation(); as op) {
       <corral-page-header [heading]="t().operations.heading(op.id)"
-                          [eyebrow]="op.kind === 'delete' ? t().operations.eyebrowDelete(op.stack ?? '') : t().operations.eyebrowApply(op.stack ?? '')">
+                          [eyebrow]="t().operations.eyebrows[op.kind](op.stack ?? '')">
         <corral-status-pill kind="operation" [status]="op.status" />
         @if (op.stack && op.status !== 'completed') {
           <a corralButton="ghost" [routerLink]="['/stacks', op.stack]">{{ t().operations.goToStack }}</a>
-        } @else if (op.stack && op.kind === 'apply') {
+        } @else if (op.stack && op.kind !== 'delete') {
           <a corralButton [routerLink]="['/stacks', op.stack]">{{ t().operations.goToStack }}</a>
         }
       </corral-page-header>
@@ -89,7 +89,7 @@ const POLL_MS = 1500;
       }
       @if (op.status === 'unknown') {
         <p class="mb-4 text-small text-ink-soft">
-          {{ t().operations.unknownExplained }}
+          {{ op.plan ? t().operations.unknownExplained : t().operations.unknownBackup }}
         </p>
       }
       @if (open() && auth.can('operator')) {

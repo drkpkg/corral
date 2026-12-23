@@ -9,10 +9,11 @@ import { AuthService } from '../../core/auth.service';
 import { t } from '../../core/i18n';
 import { formatWhen } from '../../shared/format';
 import { CORRAL_UI, Pages } from '../../shared/ui';
+import { StackBackupsComponent } from '../backups/stack-backups.component';
 
 @Component({
   selector: 'corral-stack-detail',
-  imports: [FormsModule, RouterLink, ...CORRAL_UI],
+  imports: [FormsModule, RouterLink, StackBackupsComponent, ...CORRAL_UI],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (stack(); as s) {
@@ -42,7 +43,7 @@ import { CORRAL_UI, Pages } from '../../shared/ui';
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <a [routerLink]="['/operations', op.id]" class="text-accent hover:underline">
-                    {{ t().stacks.detail.operation }} <code>{{ op.id }}</code> · {{ op.kind === 'delete' ? t().stacks.detail.kindDelete : t().stacks.detail.kindApply }}
+                    {{ t().stacks.detail.operation }} <code>{{ op.id }}</code> · {{ t().stacks.detail.operationKinds[op.kind] }}
                   </a>
                   <p class="text-meta text-muted">{{ when(op.created_at) }} · {{ op.created_by }}</p>
                 </div>
@@ -139,6 +140,10 @@ import { CORRAL_UI, Pages } from '../../shared/ui';
           }
         </div>
       </div>
+
+      @if (s.role !== 'ingress') {
+        <corral-stack-backups class="mt-4" [stack]="s.name" (changed)="load()" />
+      }
     } @else if (error()) {
       <corral-alert tone="danger">{{ error() }}</corral-alert>
     } @else {
