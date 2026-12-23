@@ -48,8 +48,11 @@ dev-up: ## Start the development PostgreSQL, Redis and S3 (loopback ports 55432,
 dev-down: ## Stop them (the database volume is kept)
 	$(COMPOSE) down
 
+# At most 12: each worker takes one of Redis's 16 databases.
+TEST_WORKERS ?= 12
+
 test-backend: ## Backend tests, including PostgreSQL, Redis and throwaway KDCs (krb5kdc)
-	cd backend && CORRAL_REQUIRE_KDC=1 .venv/bin/pytest
+	cd backend && CORRAL_REQUIRE_KDC=1 .venv/bin/pytest -n $(TEST_WORKERS)
 
 test-cli: ## CLI tests
 	cd cli && .venv/bin/pytest
