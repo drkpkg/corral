@@ -159,7 +159,7 @@ type StateAction = 'start' | 'stop' | 'restart' | 'freeze' | 'unfreeze';
       </header>
 
       @if (error()) {
-        <corral-alert tone="danger" [heading]="t().common.incusRefused">
+        <corral-alert tone="danger">
           <span>{{ error() }}</span>
           <button corralButton size="sm" type="button" class="ml-auto" (click)="error.set('')">{{ t().common.close }}</button>
         </corral-alert>
@@ -179,8 +179,8 @@ type StateAction = 'start' | 'stop' | 'restart' | 'freeze' | 'unfreeze';
               <corral-sparkline series="memory" [values]="series('memory_used')" [max]="limitBytes()" [label]="t().common.last10Minutes(t().instance.summary.memory)" />
             </corral-metric-card>
             <corral-metric-card [label]="t().instance.summary.rootDisk" [value]="bytes(live()?.disk_root ?? d.state.disk['root'] ?? null)"
-                                [of]="rootSize() ? t().format.of(rootSize()) : ''" [state]="d.state.disk['root'] == null && !live() ? 'nodata' : 'ok'"
-                                [note]="t().instance.summary.io(rate(live()?.read), rate(live()?.written))" />
+                                [of]="rootSize() ? t().format.of(rootSize()) : ''" [state]="diskState()"
+                                [note]="diskNote()" />
             <corral-metric-card [label]="t().instance.summary.network" [state]="liveState()" [value]="'↓ ' + bitrate(live()?.rx)" [of]="'↑ ' + bitrate(live()?.tx)"
                                 [note]="staleNote() || addresses() || t().instance.summary.noAddress">
               <corral-net-chart [rx]="series('rx')" [tx]="series('tx')" [label]="t().instance.summary.instanceNetwork" />
@@ -295,10 +295,6 @@ type StateAction = 'start' | 'stop' | 'restart' | 'freeze' | 'unfreeze';
           </section>
         }
 
-        @case ('files') {
-          <corral-instance-files [project]="d.project" [name]="d.name" [managed]="d.managed" />
-        }
-
         @case ('activity') {
           <section class="rounded-panel border border-line bg-surface">
             <ol class="divide-y divide-line-soft">
@@ -324,10 +320,14 @@ type StateAction = 'start' | 'stop' | 'restart' | 'freeze' | 'unfreeze';
         }
       }
 
-      <!-- These three hold forms. They stay mounted, so a look at another tab loses nothing typed. -->
+      <!-- These hold forms. They stay mounted, so a look at another tab loses nothing typed. -->
       <corral-instance-resources [hidden]="tab() !== 'resources'" [detail]="d" [editable]="editable()" />
       <corral-instance-snapshots [hidden]="tab() !== 'snapshots'" [detail]="d" [editable]="editable()" />
       <corral-instance-backups [hidden]="tab() !== 'backups'" [detail]="d" />
+      <!-- Mounted at its first visit, since it reads the instance's root when it starts. -->
+      @if (filesOpened()) {
+        <corral-instance-files [hidden]="tab() !== 'files'" [project]="d.project" [name]="d.name" [managed]="d.managed" />
+      }
 
       <corral-dialog [heading]="t().instance.dialogs.deleteHeading(d.name)" [open]="deleting()" [busy]="running() === 'delete'" (closed)="deleting.set(false)">
         <div class="flex flex-col gap-1 text-small">
@@ -430,6 +430,7 @@ export class InstancePage {
   protected readonly error = signal('');
   protected readonly running = this.actions.running;
   protected readonly tab = signal('summary');
+  protected readonly filesOpened = signal(false);
   protected readonly menu = signal(false);
   protected readonly screenMenu = signal(false);
   protected readonly open = signal('');
@@ -507,6 +508,19 @@ export class InstancePage {
   });
   protected readonly staleNote = computed(() =>
     this.liveState() === 'stale' ? t().common.lastReading(formatWhen(this.monitor.sampleAt())) : '',
+  );
+
+  /** The root disk's figures come from the same sample, so they age with it. */
+  protected readonly diskState = computed(() => {
+    if (this.detail()?.state.disk['root'] == null && !this.live()) {
+      return 'nodata' as const;
+    }
+    return this.live() && this.monitor.stale() ? ('stale' as const) : ('ok' as const);
+  });
+  protected readonly diskNote = computed(() =>
+    this.diskState() === 'stale'
+      ? t().common.lastReading(formatWhen(this.monitor.sampleAt()))
+      : t().instance.summary.io(this.rate(this.live()?.read), this.rate(this.live()?.written)),
   );
 
   protected readonly limitBytes = computed(() => {
@@ -590,7 +604,8 @@ export class InstancePage {
       { label: m.created, value: formatWhen(d.created_at), mono: false, title: formatAbsolute(d.created_at) },
       { label: m.profiles, value: d.profiles.join(', ') || c.none, mono: true },
       { label: m.addresses, value: this.addresses() || UNKNOWN, mono: true },
-      { label: m.processes, value: String(this.live()?.processes ?? d.state.processes ?? UNKNOWN), mono: false },
+      // An old sample's count is not shown as current: what the page read stands in for it.
+      { label: m.processes, value: String((this.monitor.stale() ? null : this.live()?.processes) ?? d.state.processes ?? UNKNOWN), mono: false },
     ];
   });
 
@@ -605,6 +620,11 @@ export class InstancePage {
         last.name === untracked(this.name) && last.project === untracked(this.project);
       if (about || last?.kind === 'status') {
         untracked(() => this.soon());
+      }
+    });
+    effect(() => {
+      if (this.tab() === 'files') {
+        this.filesOpened.set(true);
       }
     });
     inject(DestroyRef).onDestroy(() => {

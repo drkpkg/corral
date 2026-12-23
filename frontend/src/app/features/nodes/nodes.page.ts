@@ -269,8 +269,9 @@ export class NodesPage {
     } catch (error) {
       this.error.set(apiErrorMessage(error, t().nodes.join.revokeFailed));
     } finally {
-      this.busy.set('');
+      // Busy through the read: until then the revoked token is still listed.
       await this.loadJoin();
+      this.busy.set('');
     }
   }
 

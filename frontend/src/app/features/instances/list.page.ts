@@ -181,10 +181,11 @@ export class InstanceListPage {
         this.update(row.key, 'failed', apiErrorMessage(error, t().instances.remove.deleteFailed));
       }
     }
-    this.removing.set(false);
     const done = this.removals().filter((r) => r.outcome === 'succeeded').map((r) => r.row.key);
     this.checked.update((keys) => keys.filter((k) => !done.includes(k)));
+    // Busy through the read, so the dialog cannot send a retry before the list is current.
     await this.store.refresh();
+    this.removing.set(false);
     if (done.length) {
       this.toasts.show(done.length === 1 ? t().instances.remove.deletedOne(done[0].split('/')[1]) : t().instances.remove.deletedMany(done.length), 'success');
     }

@@ -5,9 +5,9 @@ import { InstanceDetail } from '../../core/api-types';
 import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { t } from '../../core/i18n';
+import { Draft } from '../../shared/draft';
 import { formatAbsolute, formatWhen } from '../../shared/format';
 import { CORRAL_UI, Pages } from '../../shared/ui';
-import { Draft } from './draft';
 import { InstanceActions } from './instance-actions';
 
 const PRESETS = ['', '@hourly', '@daily', '@weekly', '@monthly'];

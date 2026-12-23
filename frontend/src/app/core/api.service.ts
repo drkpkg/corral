@@ -2,6 +2,7 @@ import { HttpClient } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 
+import { isUnreachable, markUnansweredChange } from './api-error';
 import {
   ActivityEvent,
   Backup,
@@ -50,11 +51,25 @@ export class ApiService {
     return firstValueFrom(this.http.get<T>(V1 + path));
   }
 
+  /**
+   * A call that changes something. When corral does not answer it, the request may still have
+   * arrived, so the failure is marked and its message says the outcome is unknown.
+   */
   private send<T>(
     method: 'POST' | 'PUT' | 'PATCH' | 'DELETE',
     path: string,
     body: unknown = {},
   ): Promise<T> {
+    return this.ask<T>(method, path, body).catch((error: unknown) => {
+      if (isUnreachable(error)) {
+        markUnansweredChange(error);
+      }
+      throw error;
+    });
+  }
+
+  /** A call with a body that changes nothing, such as a validation. */
+  private ask<T>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body: unknown = {}): Promise<T> {
     return firstValueFrom(this.http.request<T>(method, V1 + path, { body }));
   }
 
@@ -114,7 +129,7 @@ export class ApiService {
   revisions = (name: string) => this.get<{ revisions: Revision[] }>(`/stacks/${enc(name)}/revisions`);
   revision = (name: string, number: number) =>
     this.get<Revision>(`/stacks/${enc(name)}/revisions/${number}`);
-  validate = (manifest: string) => this.send<ValidateResult>('POST', '/stacks/validate', { manifest });
+  validate = (manifest: string) => this.ask<ValidateResult>('POST', '/stacks/validate', { manifest });
   putStack = (name: string, manifest: string, message: string | null) =>
     this.send<PutStackResult>('PUT', `/stacks/${enc(name)}`, { manifest, message });
   setSecret = (stack: string, secret: string, value: string) =>

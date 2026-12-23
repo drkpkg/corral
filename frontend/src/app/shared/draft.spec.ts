@@ -24,4 +24,13 @@ describe('a form draft', () => {
     draft.read({ every: '', expiry: '2w' });
     expect(draft.value.expiry).toBe('2w');
   });
+
+  it('goes back to the last values read when the user discards', () => {
+    const draft = new Draft({ every: '', expiry: '' });
+    draft.value.expiry = '14d';
+    draft.read({ every: '@daily', expiry: '7d' });
+    draft.discard();
+    expect(draft.value).toEqual({ every: '@daily', expiry: '7d' });
+    expect(draft.dirty).toBe(false);
+  });
 });

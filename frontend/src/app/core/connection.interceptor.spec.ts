@@ -42,6 +42,15 @@ describe('the connection state', () => {
     expect(connection.lastAnswerAt()).not.toBeNull();
   });
 
+  it('is kept when corral answers a download with an error: the problem arrives as bytes', () => {
+    http.get('/api/v1/instances/default/web/files', { responseType: 'arraybuffer' }).subscribe({ error: () => undefined });
+    const encoded = new TextEncoder().encode('{"title": "Incus could not be reached", "status": 502}');
+    const problem = new ArrayBuffer(encoded.length);
+    new Uint8Array(problem).set(encoded);
+    backend.expectOne('/api/v1/instances/default/web/files').flush(problem, { status: 502, statusText: 'Bad Gateway' });
+    expect(connection.lost()).toBe(false);
+  });
+
   it('asks again by itself while lost, and counts the return so pages read again', () => {
     call().error(new ProgressEvent('error'), { status: 0 });
     vi.advanceTimersByTime(5000);

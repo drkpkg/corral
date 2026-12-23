@@ -22,6 +22,14 @@ interface Opened {
   readonly reason: string;
 }
 
+/** A file's unsaved text, put aside while another file has the editor. */
+interface Unsaved {
+  /** What the instance held when the file was read. */
+  readonly text: string;
+  readonly draft: string;
+  readonly mode: string;
+}
+
 /**
  * Files inside an instance (admins only, ADR 0015), as a tree beside the selected path: a text
  * file opens in the editor, read-only on a stack's instance and saved through the upload on an
@@ -29,6 +37,9 @@ interface Opened {
  * kinds: an entry is a folder once its stat says so. A small directory's entries are read when it
  * opens; in a large one, an entry is read when it is clicked. Opening a file is a recorded
  * download (domains/instances/files.py).
+ *
+ * An edit is dropped by its own save, by Discard, or by deleting its file, and by nothing else
+ * (docs/design.md, "Forms"). Opening another file puts it aside, and the tree marks the file.
  */
 @Component({
   selector: 'corral-instance-files',
@@ -87,6 +98,9 @@ interface Opened {
                   <corral-icon [name]="row.kind === 'directory' ? (row.expanded ? 'folder-open' : 'folder') : 'file'"
                                [class.text-accent]="row.kind === 'directory'" [class.text-faint]="row.kind === null" [class.text-ink-soft]="row.kind === 'file' || row.kind === 'symlink'" />
                   <span class="truncate" [class.italic]="row.kind === 'symlink'">{{ row.name }}</span>
+                  @if (edited().has(row.path)) {
+                    <span class="size-1.5 shrink-0 rounded-full bg-warning" role="img" [attr.aria-label]="t().instance.files.unsaved" [title]="t().instance.files.unsaved"></span>
+                  }
                 </button>
               </li>
             }
@@ -205,6 +219,7 @@ export class InstanceFilesComponent implements OnInit {
   protected readonly selected = signal('/');
   protected readonly opened = signal<Opened | null>(null);
   protected readonly draft = signal('');
+  private readonly unsaved = signal<ReadonlyMap<string, Unsaved>>(new Map());
   protected readonly saveMode = signal('0644');
   protected readonly loadingFile = signal(false);
   protected readonly jumping = signal(false);
@@ -224,6 +239,16 @@ export class InstanceFilesComponent implements OnInit {
   protected readonly dirty = computed(() => {
     const opened = this.opened();
     return !!opened && opened.text !== null && opened.path === this.selected() && this.draft() !== opened.text;
+  });
+
+  /** Every path with an edit that is not saved: the open file's, and those put aside. */
+  protected readonly edited = computed(() => {
+    const paths = new Set(this.unsaved().keys());
+    const opened = this.opened();
+    if (opened && opened.text !== null && this.draft() !== opened.text) {
+      paths.add(opened.path);
+    }
+    return paths;
   });
 
   ngOnInit(): void {
@@ -298,9 +323,15 @@ export class InstanceFilesComponent implements OnInit {
     if (this.opened()?.path === info.path) {
       return;
     }
-    this.saveMode.set(MODES.includes(fileMode(info.mode)) ? fileMode(info.mode) : '0644');
+    const kept = this.unsaved().get(info.path);
+    if (kept) {
+      // Back from memory, not read again: the edit was made on this text.
+      this.show({ path: info.path, text: kept.text, reason: '' }, kept.draft, kept.mode);
+      return;
+    }
+    const mode = MODES.includes(fileMode(info.mode)) ? fileMode(info.mode) : '0644';
     if (info.size != null && info.size > VIEW_LIMIT) {
-      this.opened.set({ path: info.path, text: null, reason: t().instance.files.tooLarge(formatBytes(info.size)) });
+      this.show({ path: info.path, text: null, reason: t().instance.files.tooLarge(formatBytes(info.size)) }, '', mode);
       return;
     }
     this.loadingFile.set(true);
@@ -310,13 +341,26 @@ export class InstanceFilesComponent implements OnInit {
         return;
       }
       const text = asText(bytes);
-      this.opened.set({ path: info.path, text, reason: text === null ? t().instance.files.notText : '' });
-      this.draft.set(text ?? '');
+      this.show({ path: info.path, text, reason: text === null ? t().instance.files.notText : '' }, text ?? '', mode);
     } catch (error) {
-      this.opened.set({ path: info.path, text: null, reason: apiErrorMessage(error, t().instance.files.readFailed) });
+      this.show({ path: info.path, text: null, reason: apiErrorMessage(error, t().instance.files.readFailed) }, '', mode);
     } finally {
       this.loadingFile.set(false);
     }
+  }
+
+  /** Gives the editor to `next`. The file that had it keeps its unsaved text, put aside. */
+  private show(next: Opened, draft: string, mode: string): void {
+    const unsaved = new Map(this.unsaved());
+    const leaving = this.opened();
+    if (leaving && leaving.text !== null && this.draft() !== leaving.text) {
+      unsaved.set(leaving.path, { text: leaving.text, draft: this.draft(), mode: this.saveMode() });
+    }
+    unsaved.delete(next.path);
+    this.unsaved.set(unsaved);
+    this.opened.set(next);
+    this.draft.set(draft);
+    this.saveMode.set(mode);
   }
 
   protected async save(): Promise<void> {
@@ -328,9 +372,22 @@ export class InstanceFilesComponent implements OnInit {
     const done = await this.write(
       () => this.api.fileUpload(this.project(), this.name(), opened.path, this.saveMode(), new Blob([text])),
       t().instance.files.saved(opened.path), opened.path);
-    if (done) {
-      this.opened.set({ ...opened, text });
+    if (!done) {
+      return;
     }
+    if (this.opened()?.path === opened.path) {
+      this.opened.set({ ...opened, text });
+      return;
+    }
+    // Another file took the editor while the save ran. What was put aside is now saved.
+    const unsaved = new Map(this.unsaved());
+    const kept = unsaved.get(opened.path);
+    if (kept?.draft === text) {
+      unsaved.delete(opened.path);
+    } else if (kept) {
+      unsaved.set(opened.path, { ...kept, text });
+    }
+    this.unsaved.set(unsaved);
   }
 
   protected pick(event: Event): void {
@@ -360,7 +417,12 @@ export class InstanceFilesComponent implements OnInit {
       const stats = new Map(this.stats());
       stats.delete(path);
       this.stats.set(stats);
-      this.opened.set(null);
+      // Only what was deleted loses its edit: the path itself, and what a directory held.
+      const gone = (other: string) => other === path || other.startsWith(`${path}/`);
+      this.unsaved.set(new Map([...this.unsaved()].filter(([other]) => !gone(other))));
+      if (gone(this.opened()?.path ?? '')) {
+        this.opened.set(null);
+      }
       await this.select(parent);
     }
   }

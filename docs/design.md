@@ -82,10 +82,12 @@ a colour or a shape (ADR 0005).
 - **Tabs**: the instance detail always has eight, in this order. Resumen, Logs, Recursos,
   Almacenamiento, Red, Snapshots, Backups, Actividad. An admin also sees Archivos, before
   Actividad. The three with forms (Recursos, Snapshots, Backups) stay mounted, so a look at
-  another tab loses nothing typed.
+  another tab loses nothing typed. Archivos is mounted at its first visit, because it reads the
+  instance's root when it starts, and stays mounted after that.
 - **Dialog**: on native `<dialog>`. A destructive one lists what goes and what stays. What it asks
   for is in "Confirmation". While its action runs it is `[busy]` and stays open, and a refusal
-  shows inside it, above its buttons.
+  shows inside it, above its buttons. It is busy until the read that follows the action has
+  ended, so its button cannot send the action twice.
 - **Alert**: info, success and warning are `role="status"`. Danger is `role="alert"` and stays
   until it is resolved.
 - **Toast**: bottom left, at most three, gone after 5 s, paused while hovered. A toast is never
@@ -147,7 +149,13 @@ The panel says when what it shows is old.
   own for the same failure (`core/connection.service.ts`).
 - "Does not answer" is a request with no response, or a 502, 503 or 504 without a problem body,
   which is a proxy answering for corral. corral's own 502 and 503 carry one (Incus or the KDC did
-  not answer) and are shown by the page that asked (`core/api-error.ts`).
+  not answer) and are shown by the page that asked (`core/api-error.ts`). A download asks for
+  bytes, so its problem body arrives as bytes and is read the same way.
+- A call that corral did not answer is never reported as a refusal. A read says "corral no
+  respondió." A change says that nobody knows whether it was made, because the request may have
+  arrived before the connection dropped. `ApiService` marks the calls that change something
+  (`core/api.service.ts`). A dialog shows this message itself, since the banner is behind its
+  backdrop.
 - A monitor sample older than 15 s is stale. The cards that show it turn grey and say "Última
   lectura hace 40 s". The instance table and the node cards drop its figures: a dash, or "Sin
   métricas". The age counts from the sample's arrival, so a browser clock that differs from the
@@ -157,13 +165,17 @@ The panel says when what it shows is old.
 
 - A form resets after its own success and at no other time. A refused save, a poll and any other
   action on the page leave its fields as they are. While nothing was typed, a form follows what
-  the server holds (`features/instances/draft.ts`).
+  the server holds (`shared/draft.ts`). The node page's config form follows the same rule:
+  evacuate and restore read the member again and leave the form alone.
 - A refusal shows next to what caused it: inside the open dialog, or under the form that was
   sent. The alert at the top of a page is for a failed read and for the header's actions.
 - On the instance page each tab with a form is a component with its own state
   (`features/instances/resources.component.ts`, `snapshots.component.ts`,
   `backups.component.ts`). They share one runner, `InstanceActions`, which reads the instance
   again after every action and resets nothing.
+- The file editor on Archivos keeps an edit until its own save, Descartar, or the delete of that
+  file. Opening another file puts the edit aside, and the tree marks the file with a dot. Coming
+  back shows the edit from memory, without reading the file again (`files.component.ts`).
 
 ## Confirmation
 
