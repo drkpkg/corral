@@ -1,10 +1,11 @@
 # ADR 0020
 
-A backup is one encrypted archive per volume plus a description of the stack, streamed through
-corral to a target. S3, FTPS and FTP are adapters behind one interface. A restore is a plan that
-builds new volumes and keeps the old ones.
+Backups are incremental and deduplicated: restic keeps them, and corral stores restic's files on a
+target. S3, FTPS and FTP are adapters behind one interface. A restore is a plan that builds new
+volumes and keeps the old ones.
 
-Status: proposed on 2026-12-23. Nothing here is built.
+Status: accepted on 2026-12-23, with encryption on by default and optional, secrets included, and
+the verification schedule configurable. What is built is under "Build order".
 
 ## Context
 
@@ -28,35 +29,67 @@ Measured on the lab on 2026-12-23 (Incus 7.8, `lab/README.md`):
 - A volume attached to a stopped instance can be renamed, and the instance's device follows it. A
   running instance blocks the rename.
 
+## Full or incremental
+
+| Strategy | Sent each time | To restore | Drawback |
+|---|---|---|---|
+| Full archive every time | Everything | One file | Seven dailies of a 100 GB volume are 700 GB |
+| Full, then increments (tar, `btrfs send`) | The changes | The full and every increment since | One lost file breaks the chain, and `btrfs send` needs btrfs on both ends |
+| Changed blocks (Incus NBD bitmaps) | The changed blocks | Depends on the store | Block volumes only; a stack's volumes are filesystems |
+| Deduplicated chunks (restic, Kopia, Borg, Proxmox Backup Server) | Chunks not stored yet | Any backup by itself | Needs a periodic prune, and an exclusive lock while it runs |
+
+**Deduplicated chunks, with restic.** Each backup is complete when read and incremental when sent, so
+there is no periodic full to schedule and no chain to break. Measured with restic 0.20.0 on
+2026-12-23, over the tar that Incus exports:
+
+| Change since the last backup | Sent | Of |
+|---|---|---|
+| None (405 MB volume) | 2 MB | 405 MB |
+| 500 database pages in 5% of the file | 16 MB | 315 MB |
+| 10 MB appended | 13 MB | 315 MB |
+| 3% of the rows of a SQL dump, and 20,000 new ones | 2.4 MB | 37 MB compressed |
+| 500 pages spread evenly over the file | 284 MB | 315 MB |
+
+The last row is the worst case: a chunk is about 1 MiB, so one changed page sends the whole chunk.
+A busy database is backed up better by its dump (`pre`) than by its data directory.
+
+restic was chosen because it is one static binary under a BSD licence, it has a documented protocol
+for storing its files elsewhere, and its backups can be read without corral. Borg needs itself
+installed on the target. Kopia cannot make a backup without encryption, and neither it nor restic
+lists FTP among its backends.
+
 ## Decision
+
+### The engine
+
+- **`BackupEngine` is the domain's interface to the strategy** (store a stream, read one, forget,
+  prune, check). restic is its one implementation, in `backend/infrastructure/restic.py`. A full
+  archive or another tool would be a second one.
+- **restic reaches the target through corral.** corral serves restic's REST protocol on a unix
+  socket for the length of one command, and answers each request with a `BackupTarget`. So restic
+  works with every kind of target, and never sees a target's credentials. A 90-line prototype did
+  a backup, a restore, a prune and a full check.
+- **This is the one place where the backend runs a process.** `check-incus-boundary` gets one named
+  exception for that module. Its password travels in the environment, never in argv.
+- **One repository per stack and target.** A prune locks one stack only, and deleting a stack's
+  backups is deleting its repository.
+- restic is pinned and checksummed when the package is built (39 MB, 13 MB compressed).
 
 ### Targets
 
 - **A target belongs to the cluster**, has a name, a kind and a prefix, and is managed by admins. A
   manifest names it. Its credentials arrive in a request body, are stored encrypted like the
   cluster's key, and are never returned.
-- **One interface, `BackupTarget`**, in the backup domain:
-
-  ```python
-  class BackupTarget(Protocol):
-      def check(self) -> None: ...                       # write, read back and delete a small file
-      def put(self, path: str, data: BinaryIO) -> int: ...   # visible only once complete
-      def open(self, path: str) -> BinaryIO: ...
-      def list(self, prefix: str) -> Iterable[Entry]: ...    # path, size
-      def delete(self, path: str) -> None: ...               # a missing file is success
-  ```
-
-  The adapters are in `backend/infrastructure/targets/`, one module per kind, and one registry maps
-  a kind to its adapter and the schema of its settings. Encryption, file layout, schedule,
-  retention and restore are outside them and never look at the kind.
-- **One contract test suite runs against every adapter**, over real servers, and against the
-  in-memory one that the domain's tests use. A new kind is a module, a registry line and a pass of
-  that suite.
-- **S3** uses `boto3` with a multipart upload, so the size need not be known. When the source
-  failed halfway, no object and no open upload were left. The number of parts held in memory is
-  capped: with the defaults and 64 MiB parts, a 400 MiB upload used 463 MiB. It takes an endpoint, a
-  region and path-style addressing for servers other than AWS. An `http` endpoint has to be asked
-  for explicitly.
+- **One interface, `BackupTarget`**, in `backend/domains/backups/port.py`: put, get (with a range),
+  size, list and delete of small files, which restic keeps under about 20 MB. The adapters are in
+  `backend/infrastructure/targets/`, one module per kind, and one registry maps a kind to its
+  adapter and its settings. Engine, schedule, retention and restore never look at the kind.
+- **`check` is written once, over that interface**: it writes a file, reads it back whole and by
+  range, lists it and deletes it.
+- **One contract test suite runs against every adapter**, over real servers. A new kind is a module,
+  a registry line and a pass of that suite.
+- **S3** uses `botocore`. It takes an endpoint, a region and path-style addressing for servers other
+  than AWS. An `http` endpoint has to be asked for explicitly.
 - **FTPS** is explicit TLS, with the control and data channels both encrypted and the certificate
   checked against the system's CAs or one given with the target. The data channel resumes the
   control channel's TLS session: vsftpd's `require_ssl_reuse` reset Python's stock `FTP_TLS` and
@@ -64,19 +97,29 @@ Measured on the lab on 2026-12-23 (Incus 7.8, `lab/README.md`):
 - **FTP** is a separate kind. An FTPS target never falls back to it. The panel says on the target
   that its password crosses the network in clear.
 
+### Encryption
+
+- **On by default, chosen when the target is created, and fixed from then on.** Changing it means
+  another target, because restic's repository is made one way or the other.
+- With it, the password of every repository comes from the cluster's recovery key. corral makes the
+  key with the first target and stores it encrypted. An admin has to download it before a target
+  is used, because without it the backups are unreadable once corral's database is lost.
+- **Without it, the repository has restic's empty password.** The files are still in restic's
+  format, but anyone who has them can read them with restic and no key. The panel says so on the
+  target.
+- The stack's secrets are encrypted with the recovery key on every target, including an unencrypted
+  one. The volumes' contents are not.
+
 ### What a backup holds
 
-- `<prefix>/<stack id>/<backup id>/<volume>.tar.zst.age` for each volume with `backup: true`, and
-  `backup.json.age`, written last. A backup without that file is incomplete and is never restored.
-- `backup.json` has the stack's name, its applied revision's YAML, its secrets, and each file's
-  size and SHA-256. A restored database is useless without the password it was created with, and
-  this lets a new corral rebuild a stack when the old one is lost.
-- **Every file is encrypted with age (X25519) before it leaves corral**, for every kind of target.
-  corral makes the key with the first target and stores it encrypted. The admin has to download the
-  recovery key before the first schedule runs, because without it the backups are unreadable once
-  corral's database is lost.
+- One restic snapshot per volume with `backup: true`, and a last one with the description. All have
+  the backup's id as a tag. A backup without its description is incomplete and is never restored.
+- The description has the stack's name, its applied revision's YAML, its secrets, and each volume's
+  size. A restored database is useless without the password it was created with, and this lets a new
+  corral rebuild a stack when the old one is lost.
 - **The data passes through corral.** Incus can upload to S3 by itself (`backup_s3_upload`), but
-  that covers one kind, hands the credentials to the member and leaves the archive unencrypted.
+  that covers one kind, sends everything each time, hands the credentials to the member and leaves
+  the archive unencrypted.
 
 ### Taking one
 
@@ -84,11 +127,10 @@ Measured on the lab on 2026-12-23 (Incus 7.8, `lab/README.md`):
 2. Snapshot every volume, one right after the other, then copy each snapshot to a staging volume
    that has `user.corral.stack` and `user.corral.backup`, but not `user.corral.volume`, so a plan
    does not take it for the stack's volume.
-3. Export each staging volume uncompressed. corral walks the tar as it passes and fails the file if
-   the archive's end is missing, because Incus answers 200 before it knows. Then zstd, age and the
-   target.
-4. Compare the sizes on the target, write `backup.json.age`, and delete the snapshots and staging
-   volumes.
+3. Export each staging volume uncompressed into restic. corral walks the tar as it passes. If the
+   archive's end is missing, it kills restic before the end of its input, so no snapshot is made:
+   Incus answers 200 before it knows, and restic cannot tell a short input from a whole one.
+4. Store the description, and delete the snapshots and staging volumes.
 
 - Steps 1 and 2 are an operation that holds the stack, as an apply does. Steps 3 and 4 are a second
   operation that touches only the staging volumes, so a long upload does not block an apply. Both
@@ -109,6 +151,8 @@ Measured on the lab on 2026-12-23 (Incus 7.8, `lab/README.md`):
 - A stack whose last scheduled backup failed or never ran says so in the stack list.
 - Retention runs after a backup completes, and counts only completed ones. The newest completed
   backup is never deleted, nor is the newest verified one. `retention` defaults to `daily: 7`.
+  corral chooses what to forget and names it to restic; restic's own policy is not used. A prune
+  runs weekly, on the `long` queue.
 
 ### Restore
 
@@ -116,7 +160,7 @@ Measured on the lab on 2026-12-23 (Incus 7.8, `lab/README.md`):
   volume of the target stack. The target can be the same stack or another. The plan says which
   volumes it replaces and which secrets it sets.
 - Applying it:
-  1. downloads, decrypts and imports each archive into a new volume while the stack still runs. The
+  1. reads each volume from restic and imports it into a new volume while the stack still runs. The
      owner's keys are rewritten in the stream, so the volume belongs to the target stack from its
      creation;
   2. stops the services that mount the volumes;
@@ -131,13 +175,15 @@ Measured on the lab on 2026-12-23 (Incus 7.8, `lab/README.md`):
 ### Verification
 
 - A backup is `stored`, `readable` or `verified`. `stored` means that step 4 passed. `readable`
-  means corral downloaded it, decrypted it and matched every SHA-256.
+  means that restic read back every byte the backup needs and matched its hashes.
 - `verified`, asked for with `verify.restore`, means that its volumes were restored to a temporary
   copy of the stack and that the copy's ready probes passed. The copy has its own id and names, no
   routes, and no way out of the member's bridge: it runs production's code on production's data,
   and must not send its mail or charge its cards. If that isolation cannot be put in place,
   verification does not start.
-- Verification runs on the newest backup once a week, and before a delete.
+- **When it runs is the manifest's to say**: `verify.schedule` is a cron expression, as for backups,
+  and `verify.beforeDelete` is a boolean. The defaults are `0 5 * * 0` (Sundays at 05:00) and `true`.
+  `verify` absent means `readable` on that same schedule. It always takes the newest backup.
 
 ### Delete
 
@@ -149,19 +195,21 @@ Measured on the lab on 2026-12-23 (Incus 7.8, `lab/README.md`):
 ## Consequences
 
 - Backup traffic crosses corral's host twice, and one stack is backed up at a time.
-- Every backup is full. A change of one byte uploads the volume again. Incremental backups need
-  another format, and would be another ADR.
-- Three dependencies join the package: `boto3` (31 MB with `botocore`), `pyrage` (2 MB) and
-  `zstandard`.
-- Whoever holds the recovery key and the target's files can read every secret of every stack.
-- An FTP server that cannot rename, or does not report sizes, fails `check` and cannot be a target.
+- Every byte of a volume is still read and hashed each time, even when little is sent.
+- A damaged chunk damages every backup that shares it. `readable` is what finds it.
+- `botocore` (29 MB) joins the package now, and restic (39 MB) with the engine.
+- Whoever holds the recovery key and the target's files can read every secret of every stack. On an
+  unencrypted target, the files alone are enough to read the volumes.
+- An FTP server that cannot rename, report sizes or resume a download fails `check` and cannot be
+  a target.
 - Only filesystem volumes are covered. Root disks are not: a stack's root is rebuilt from its image
   and files. Unmanaged instances keep the manual export of ADR 0015.
 
 ## Build order
 
-1. Targets: the interface, the three adapters, their contract suite, the key and the panel page.
-2. Backup by hand, up to `readable`.
+1. Targets: the interface, the three adapters, their contract suite, the recovery key and the panel
+   page. Built on 2026-12-23.
+2. The engine and backup by hand, up to `readable`.
 3. Restore into the same stack and into another.
 4. Schedule and retention.
 5. Verification by restore, then the backup before a delete.
