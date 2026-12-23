@@ -120,10 +120,27 @@ The interface shows; it does not explain itself.
 
 ## Navigation
 
-The sidebar has Dashboard, Mapa, Instancias, Nodos, Almacenamiento, Imágenes, Stacks, Actividad
-and Ajustes. Below 1024 px it stacks above the view. The old addresses `/inventory` and `/monitor`
+The sidebar has Dashboard, Mapa, Instancias, Nodos, Almacenamiento, Copias, Imágenes, Stacks,
+Actividad and Ajustes. Below 1024 px it stacks above the view. The old addresses `/inventory` and `/monitor`
 redirect to Instancias and the Dashboard. Imágenes has a disc icon: an Incus image is an OS image,
 not a picture.
+
+## Copias
+
+`/backups` manages backup targets (ADR 0020). No stack can be backed up yet, and the page says so.
+
+- Each target is one row with its name, type, where it points, whether its backups are encrypted,
+  and the last check with its time or its error. A connection that is not encrypted, and a target
+  without encryption, each carry a warning badge and a line saying who can read what.
+- The form is drawn from the API's `kinds`, so a new kind needs only its labels; a field or kind
+  without a message shows its raw name. A stored secret is never sent back, and left empty on an
+  edit it is kept. Name, type, prefix and encryption are fixed once the target exists. Encryption
+  is on by default, and turning it off shows a warning. The server tests a new target before it
+  saves it, so the button stays busy meanwhile.
+- The recovery key shows a warning until an admin downloads it, then who did and when. The key
+  goes straight to a file and is never shown.
+- Deleting removes the target from corral and keeps the files on it. It asks for the name.
+- A viewer sees the list and the key's state, with no actions.
 
 ## Imágenes
 

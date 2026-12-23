@@ -4,6 +4,8 @@ import { firstValueFrom } from 'rxjs';
 
 import {
   ActivityEvent,
+  BackupTarget,
+  BackupTargetsView,
   Cluster,
   ConfigKey,
   CreateInstanceResult,
@@ -19,6 +21,7 @@ import {
   MemberChanges,
   MemberDetail,
   MembersView,
+  NewBackupTarget,
   NewInstance,
   Operation,
   PathInfo,
@@ -27,6 +30,7 @@ import {
   PutStackResult,
   RemoteImagesView,
   Revision,
+  SettingValue,
   Stack,
   TrustView,
   ValidateResult,
@@ -89,6 +93,14 @@ export class ApiService {
     this.send<WarningsView>('POST', `/cluster/warnings/${enc(uuid)}/acknowledge`);
   enableIngress = (member: string) =>
     this.send<Plan>('POST', `/cluster/members/${enc(member)}/ingress`);
+
+  backupTargets = () => this.get<BackupTargetsView>('/backups/targets');
+  createBackupTarget = (body: NewBackupTarget) => this.send<BackupTarget>('POST', '/backups/targets', body);
+  updateBackupTarget = (name: string, settings: Record<string, SettingValue>) =>
+    this.send<BackupTarget>('PUT', `/backups/targets/${enc(name)}`, { settings });
+  checkBackupTarget = (name: string) => this.send<BackupTarget>('POST', `/backups/targets/${enc(name)}/check`);
+  deleteBackupTarget = (name: string) => this.send<void>('DELETE', `/backups/targets/${enc(name)}`);
+  recoveryKey = () => this.send<{ recovery_key: string }>('POST', '/backups/recovery-key');
 
   stacks = () => this.get<{ stacks: Stack[] }>('/stacks');
   stack = (name: string) => this.get<Stack>(`/stacks/${enc(name)}`);

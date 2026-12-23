@@ -253,9 +253,9 @@ booked-against-used view over time.
 Next after the fixes of 2026-12-23, ahead of phase 3 (decided 2026-12-23). corral is a stack
 manager first, so backups start from what a stack declares.
 
-1. Backups as declared, to S3, FTPS and FTP: the design is ADR 0020 (proposed), with its build
-   order. Both FTPS and plain FTP are accepted (decided 2026-12-23): FTPS is the default, and plain
-   FTP, which sends the password in clear, only when the target asks for it explicitly.
+1. Backups as declared, incremental, with restic: ADR 0020 has the design and the build order.
+   Step 1 is built: S3, FTPS and FTP targets, the recovery key and their page. Next is step 2, the
+   engine and a backup by hand.
 2. Restore into a stack through an explicit volume map (ADR 0020).
 3. Moving a stack between members (ADR 0008), and member evacuation as a reviewed list of moves.
 4. Templates: parametrised manifests that render into a stack. Odoo becomes one of them.

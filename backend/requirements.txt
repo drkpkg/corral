@@ -19,6 +19,8 @@ rq==2.12.0
 flask-sock==0.7.0
 websockets==17.2
 cryptography==50.0.2
+# S3 backup targets (ADR 0020). Not boto3: corral needs only the client.
+botocore==1.45.7
 # Built from source against the system's MIT krb5 (libkrb5-dev to build, libgssapi-krb5-2 to run).
 gssapi==1.12.0
 # The production server (backend/gunicorn_conf.py: one worker).

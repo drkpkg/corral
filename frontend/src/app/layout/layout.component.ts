@@ -19,6 +19,7 @@ const NAV: NavItem[] = [
   { path: '/instances', label: 'instances', exact: false, icon: 'M3 4h14v5H3zM3 11h14v5H3zM6 6.5h.01M6 13.5h.01' },
   { path: '/nodes', label: 'nodes', exact: false, icon: 'M4 3h12v14H4zM7 7h6M7 10h6M7 13h3' },
   { path: '/storage', label: 'storage', exact: false, icon: 'M4 5c0-1.1 2.7-2 6-2s6 .9 6 2-2.7 2-6 2-6-.9-6-2zM4 5v10c0 1.1 2.7 2 6 2s6-.9 6-2V5M4 10c0 1.1 2.7 2 6 2s6-.9 6-2' },
+  { path: '/backups', label: 'backups', exact: false, icon: 'M3 3h14v4H3zM4 7v10h12V7M8 10.5h4' },
   { path: '/images', label: 'images', exact: false, icon: 'M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM10 8a2 2 0 1 0 0 4 2 2 0 0 0 0-4z' },
   { path: '/stacks', label: 'stacks', exact: false, icon: 'M10 3l7 4-7 4-7-4zM3 11l7 4 7-4M3 14.5l7 4 7-4' },
   { path: '/activity', label: 'activity', exact: false, icon: 'M3 10h3l2-5 4 10 2-5h3' },

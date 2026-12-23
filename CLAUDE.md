@@ -43,6 +43,8 @@ Built so far:
 - the panel in Spanish and English, chosen per browser (ADR 0019).
 - the remote image catalog: what images.linuxcontainers.org offers, searched and pulled from the
   Imágenes page (docs/design.md, "Imágenes"). Custom images are a plan with open decisions (PLAN.md).
+- backup targets (ADR 0020, step 1): S3, FTPS and FTP behind `BackupTarget`, tested before they are
+  stored, with the recovery key and the Copias page. No backup is taken yet.
 
 The measurements are in `lab/README.md`. The order of the remaining work for the first install is
 the "First install" section of PLAN.md.

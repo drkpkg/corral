@@ -1,4 +1,4 @@
-# Development only: PostgreSQL and Redis for the backend and its tests, on this workstation.
+# Development only: PostgreSQL, Redis and an S3 server for the backend and its tests, on this workstation.
 # Members never run Docker (ADR 0002); a deployed corral uses native packages (ADR 0003).
 # Ports are bound to loopback and moved off the defaults so they do not collide with other
 # local stacks.
@@ -23,6 +23,13 @@ services:
       test: ["CMD", "redis-cli", "ping"]
       interval: 2s
       retries: 30
+  s3:                             # the backup targets' contract tests (ADR 0020)
+    image: ghcr.io/versity/versitygw:v1.12.0
+    command: ["--port", ":7070", "posix", "/tmp"]
+    environment:
+      ROOT_ACCESS_KEY: corral-dev
+      ROOT_SECRET_KEY: corral-dev-only
+    ports: ["127.0.0.1:57070:7070"]
 volumes:
   pgdata:
 networks:

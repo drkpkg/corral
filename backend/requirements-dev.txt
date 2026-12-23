@@ -4,3 +4,6 @@ pytest==7.4.3
 ruff==0.14.0
 # Throwaway KDCs for the Kerberos tests; needs krb5kdc and kadmin.local on the machine.
 k5test==0.10.4
+# FTP and FTPS servers for the backup targets' contract tests (ADR 0020).
+pyftpdlib==2.2.0
+pyOpenSSL==26.5.1

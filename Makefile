@@ -41,7 +41,7 @@ check-frontend-styles: ## Every class is a design token, and no component carrie
 check-frontend-text: ## No template carries words of its own: every word is a message (ADR 0019)
 	$(BACKEND_PY) scripts/checks/check_frontend_text.py
 
-dev-up: ## Start the development PostgreSQL and Redis (loopback ports 55432, 56379)
+dev-up: ## Start the development PostgreSQL, Redis and S3 (loopback ports 55432, 56379, 57070)
 	$(COMPOSE) up -d --wait
 
 dev-down: ## Stop them (the database volume is kept)

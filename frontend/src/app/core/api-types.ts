@@ -691,3 +691,53 @@ export interface CreateInstanceResult extends InstanceActionResult {
   project: string;
   name: string;
 }
+
+export type SettingValue = string | number | boolean | null;
+
+export interface TargetField {
+  name: string;
+  type: 'text' | 'number' | 'boolean' | 'pem';
+  required: boolean;
+  secret: boolean;
+  default: SettingValue;
+}
+
+export interface TargetKind {
+  kind: string;
+  fields: TargetField[];
+}
+
+export interface BackupTarget {
+  name: string;
+  kind: string;
+  prefix: string;
+  encrypted: boolean;
+  settings: Record<string, SettingValue>;
+  secrets_set: string[];
+  /** The connection itself is not encrypted. */
+  insecure: boolean;
+  checked_at: string | null;
+  check_error: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface RecoveryKeyState {
+  exists: boolean;
+  downloaded_at: string | null;
+  downloaded_by: string | null;
+}
+
+export interface BackupTargetsView {
+  targets: BackupTarget[];
+  kinds: TargetKind[];
+  recovery_key: RecoveryKeyState;
+}
+
+export interface NewBackupTarget {
+  name: string;
+  kind: string;
+  prefix: string;
+  encrypted: boolean;
+  settings: Record<string, SettingValue>;
+}

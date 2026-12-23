@@ -1,0 +1,58 @@
+"""/api/v1/backups: the targets backups go to, and the recovery key (ADR 0020)."""
+
+from flask import g, jsonify, request
+
+from api import api_v1
+from domains.backups import targets
+from shared.auth import require_role
+from shared.problem_details import ProblemDetailError
+
+
+def _body() -> dict:
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        raise ProblemDetailError(400, "Expected a JSON object")
+    return body
+
+
+@api_v1.get("/backups/targets")
+@require_role("viewer")
+def backup_targets():
+    return jsonify(targets.overview())
+
+
+@api_v1.post("/backups/targets")
+@require_role("admin")
+def create_backup_target():
+    body = _body()
+    return jsonify(targets.create(
+        name=body.get("name"), kind=body.get("kind"), prefix=body.get("prefix"),
+        encrypted=body.get("encrypted", True), settings=body.get("settings"),
+        principal=g.principal.name)), 201
+
+
+@api_v1.put("/backups/targets/<name>")
+@require_role("admin")
+def update_backup_target(name):
+    return jsonify(targets.update(name, _body().get("settings")))
+
+
+@api_v1.post("/backups/targets/<name>/check")
+@require_role("admin")
+def check_backup_target(name):
+    return jsonify(targets.recheck(name))
+
+
+@api_v1.delete("/backups/targets/<name>")
+@require_role("admin")
+def delete_backup_target(name):
+    targets.delete(name)
+    return "", 204
+
+
+@api_v1.post("/backups/recovery-key")
+@require_role("admin")
+def download_backup_recovery_key():
+    response = jsonify({"recovery_key": targets.download_recovery_key(g.principal.name)})
+    response.headers["Cache-Control"] = "no-store"
+    return response
