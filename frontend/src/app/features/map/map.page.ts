@@ -602,7 +602,7 @@ export class MapPage {
   protected readonly memberNames = computed(() => this.store.nodes().map((n) => n.name).sort());
 
   protected readonly subtitle = computed(() => {
-    const at = this.store.latest()?.at ?? this.store.loadedAt();
+    const at = this.store.sampleAt() ?? this.store.loadedAt();
     return t().map.updated(formatWhen(at));
   });
 

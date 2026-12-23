@@ -30,6 +30,23 @@ export function apiProblems(error: unknown): string[] {
   );
 }
 
+/**
+ * True when corral itself did not answer: the request never arrived (status 0), or a proxy in
+ * front of it answered for it (502, 503 or 504 without a problem body). corral's own 502 and 503
+ * carry one: they say that Incus or the KDC did not answer, and corral did.
+ */
+export function isUnreachable(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status;
+  if (status === 0) {
+    return true;
+  }
+  if (status !== 502 && status !== 503 && status !== 504) {
+    return false;
+  }
+  const body = (error as { error?: unknown }).error as { title?: unknown; detail?: unknown } | null;
+  return !(body && typeof body === 'object' && (typeof body.title === 'string' || typeof body.detail === 'string'));
+}
+
 function looksLikeMarkup(body: string): boolean {
   return /^\s*</.test(body);
 }

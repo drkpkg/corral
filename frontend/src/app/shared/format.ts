@@ -1,3 +1,4 @@
+import { now as clockNow } from '../core/clock';
 import { locale, t } from '../core/i18n';
 
 /**
@@ -109,8 +110,11 @@ export function formatAbsolute(when: string | number | null | undefined): string
   return `${day} ${time} (${zone})`;
 }
 
-/** Relative under 24 h ("hace 2 min"), absolute after ("13/10 18:40"). */
-export function formatWhen(when: string | number | null | undefined, now = Date.now()): string {
+/**
+ * Relative under 24 h ("hace 2 min"), absolute after ("13/10 18:40"). Without `now` it reads the
+ * clock, so the age shown in a template or a `computed` keeps counting.
+ */
+export function formatWhen(when: string | number | null | undefined, now = clockNow()): string {
   const date = toDate(when);
   if (!date) {
     return UNKNOWN;

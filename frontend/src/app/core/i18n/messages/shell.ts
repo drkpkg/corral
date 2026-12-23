@@ -17,6 +17,12 @@ export const es = {
   signOut: 'Cerrar sesión',
   signingOut: 'Saliendo…',
   language: 'Idioma',
+  connection: {
+    lost: 'Sin conexión con corral.',
+    detail: (when: string) =>
+      `${when ? `Última respuesta: ${when}. ` : ''}Los datos en pantalla son los últimos que se leyeron. Se reintenta cada 5 s.`,
+    checking: 'Comprobando…',
+  },
   titles: {
     login: 'Entrar', dashboard: 'Dashboard', map: 'Mapa', instances: 'Instancias',
     newInstance: 'Nueva instancia', instance: 'Instancia', nodes: 'Nodos', node: 'Nodo',
@@ -53,6 +59,12 @@ export const en: typeof es = {
   signOut: 'Sign out',
   signingOut: 'Signing out…',
   language: 'Language',
+  connection: {
+    lost: 'No connection to corral.',
+    detail: (when) =>
+      `${when ? `Last answer: ${when}. ` : ''}The data on screen is the last that was read. Retrying every 5 s.`,
+    checking: 'Checking…',
+  },
   titles: {
     login: 'Sign in', dashboard: 'Dashboard', map: 'Map', instances: 'Instances',
     newInstance: 'New instance', instance: 'Instance', nodes: 'Nodes', node: 'Node',

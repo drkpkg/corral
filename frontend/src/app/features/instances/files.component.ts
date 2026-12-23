@@ -126,7 +126,7 @@ interface Opened {
                   </button>
                 }
                 @if (!managed() && i.path !== '/') {
-                  <button corralButton size="icon" type="button" [corralTooltip]="t().common.delete" [disabled]="busy()" (click)="confirming.set(i.path)">
+                  <button corralButton size="icon" type="button" [corralTooltip]="t().common.delete" [disabled]="busy()" (click)="askDelete(i.path)">
                     <corral-icon name="trash" />
                   </button>
                 }
@@ -177,10 +177,13 @@ interface Opened {
       </div>
     </section>
 
-    <corral-dialog [heading]="t().instance.files.deleteHeading(confirming())" [open]="!!confirming()" (closed)="confirming.set('')">
+    <corral-dialog [heading]="t().instance.files.deleteHeading(confirming())" [open]="!!confirming()" [busy]="busy()" (closed)="confirming.set('')">
       <p class="text-small">{{ t().instance.files.deleteWarning }}</p>
+      @if (deleteError()) {
+        <corral-alert tone="danger">{{ deleteError() }}</corral-alert>
+      }
       <div class="flex justify-end gap-2">
-        <button corralButton type="button" (click)="confirming.set('')">{{ t().common.cancel }}</button>
+        <button corralButton type="button" [disabled]="busy()" (click)="confirming.set('')">{{ t().common.cancel }}</button>
         <button corralButton="danger" type="button" [busy]="busy()" [disabled]="busy()" (click)="remove(confirming())">{{ t().common.delete }}</button>
       </div>
     </corral-dialog>
@@ -207,6 +210,8 @@ export class InstanceFilesComponent implements OnInit {
   protected readonly jumping = signal(false);
   protected readonly busy = signal(false);
   protected readonly error = signal('');
+  /** A refused delete, shown inside its dialog. */
+  protected readonly deleteError = signal('');
   protected readonly confirming = signal('');
   protected readonly picked = signal<File | null>(null);
   protected readonly modes = MODES;
@@ -343,9 +348,14 @@ export class InstanceFilesComponent implements OnInit {
     }
   }
 
+  protected askDelete(path: string): void {
+    this.deleteError.set('');
+    this.confirming.set(path);
+  }
+
   protected async remove(path: string): Promise<void> {
     const parent = joinPath(path, '..');
-    if (await this.write(() => this.api.fileDelete(this.project(), this.name(), path), t().instance.files.deleted(path), parent)) {
+    if (await this.write(() => this.api.fileDelete(this.project(), this.name(), path), t().instance.files.deleted(path), parent, this.deleteError)) {
       this.confirming.set('');
       const stats = new Map(this.stats());
       stats.delete(path);
@@ -355,20 +365,22 @@ export class InstanceFilesComponent implements OnInit {
     }
   }
 
-  private async write(call: () => Promise<{ outcome: string; message: string }>, done: string, then: string): Promise<boolean> {
+  private async write(
+    call: () => Promise<{ outcome: string; message: string }>, done: string, then: string, error = this.error,
+  ): Promise<boolean> {
     this.busy.set(true);
-    this.error.set('');
+    error.set('');
     try {
       const result = await call();
       if (result.outcome !== 'succeeded') {
-        this.error.set(result.message);
+        error.set(result.message);
         return false;
       }
       this.toasts.show(done);
       await this.stat(then, true);
       return true;
-    } catch (error) {
-      this.error.set(apiErrorMessage(error, t().common.incusRefused));
+    } catch (failure) {
+      error.set(apiErrorMessage(failure, t().common.incusRefused));
       return false;
     } finally {
       this.busy.set(false);

@@ -40,7 +40,7 @@ const SCHEDULER: MemberDetail['scheduler'][] = ['all', 'group', 'manual'];
               {{ busy() === 'restore' ? t().nodes.detail.restoring : t().nodes.detail.restore }}
             </button>
           } @else {
-            <button corralButton type="button" [disabled]="!!busy()" (click)="typed = ''; evacuating.set(true)">{{ t().nodes.detail.evacuate }}</button>
+            <button corralButton type="button" [disabled]="!!busy()" (click)="typed = ''; evacuateError.set(''); evacuating.set(true)">{{ t().nodes.detail.evacuate }}</button>
           }
         }
       </corral-page-header>
@@ -145,7 +145,7 @@ const SCHEDULER: MemberDetail['scheduler'][] = ['all', 'group', 'manual'];
                       } @else {
                         <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
                           <corral-metric-card [label]="t().nodes.gpu.temperature" [state]="gpuState(live, live?.temperature)" [value]="unit(live?.temperature, '°C')"
-                                              [note]="live?.fan != null ? t().nodes.gpu.fan(unit(live!.fan, 'RPM', 0)) : ''" />
+                                              [note]="staleNote() || (live?.fan != null ? t().nodes.gpu.fan(unit(live!.fan, 'RPM', 0)) : '')" />
                           <corral-metric-card [label]="t().nodes.gpu.power" [state]="gpuState(live, live?.power)" [value]="unit(live?.power, 'W')"
                                               [of]="live?.power_max ? t().format.of(unit(live!.power_max, 'W')) : ''"
                                               [share]="ratio(live?.power, live?.power_max)">
@@ -307,7 +307,7 @@ const SCHEDULER: MemberDetail['scheduler'][] = ['all', 'group', 'manual'];
         }
       }
 
-      <corral-dialog [heading]="t().nodes.evacuate.heading(m.name)" [open]="evacuating()" (closed)="evacuating.set(false)">
+      <corral-dialog [heading]="t().nodes.evacuate.heading(m.name)" [open]="evacuating()" [busy]="busy() === 'evacuate'" (closed)="evacuating.set(false)">
         <p class="text-small">
           {{ t().nodes.evacuate.explain(evacuateMode === 'stop') }}
           {{ t().nodes.evacuate.stacksStop }}
@@ -322,8 +322,11 @@ const SCHEDULER: MemberDetail['scheduler'][] = ['all', 'group', 'manual'];
           <corral-field [label]="t().common.typeToConfirm(m.name)" controlId="confirm-evacuate">
             <input corralControl id="confirm-evacuate" name="confirm" class="font-mono" autocomplete="off" [(ngModel)]="typed" />
           </corral-field>
+          @if (evacuateError()) {
+            <corral-alert tone="danger">{{ evacuateError() }}</corral-alert>
+          }
           <div class="flex justify-end gap-2">
-            <button corralButton type="button" (click)="evacuating.set(false)">{{ t().common.cancel }}</button>
+            <button corralButton type="button" [disabled]="busy() === 'evacuate'" (click)="evacuating.set(false)">{{ t().common.cancel }}</button>
             <button corralButton="danger" type="submit" [busy]="busy() === 'evacuate'" [disabled]="typed !== m.name || !!busy()">
               {{ busy() === 'evacuate' ? t().nodes.evacuate.evacuating : t().nodes.evacuate.submit }}
             </button>
@@ -352,6 +355,7 @@ export class NodePage {
   protected readonly error = signal('');
   protected readonly busy = signal('');
   protected readonly evacuating = signal(false);
+  protected readonly evacuateError = signal('');
   protected readonly tab = signal('hardware');
   protected readonly scheduler = SCHEDULER;
   protected readonly t = t;
@@ -445,31 +449,38 @@ export class NodePage {
     }
   }
 
+  /** A refusal stays in the dialog, with the mode chosen and the name typed. */
   protected async evacuate(): Promise<void> {
-    await this.changeState('evacuate', { mode: this.evacuateMode, confirm: this.typed });
-    this.evacuating.set(false);
+    if (await this.changeState('evacuate', { mode: this.evacuateMode, confirm: this.typed }, this.evacuateError)) {
+      this.evacuating.set(false);
+    }
   }
 
-  protected restore(): Promise<void> {
-    return this.changeState('restore');
+  protected async restore(): Promise<void> {
+    await this.changeState('restore');
   }
 
-  private async changeState(action: 'evacuate' | 'restore', options: { mode?: string; confirm?: string } = {}): Promise<void> {
+  private async changeState(
+    action: 'evacuate' | 'restore', options: { mode?: string; confirm?: string } = {}, error = this.error,
+  ): Promise<boolean> {
     this.busy.set(action);
-    this.error.set('');
+    error.set('');
+    let done = false;
     try {
       const result = await this.api.memberState(this.name(), action, options);
-      if (result.outcome === 'succeeded') {
+      done = result.outcome === 'succeeded';
+      if (done) {
         this.toasts.show(result.message, 'success');
       } else {
-        this.error.set(result.message);
+        error.set(result.message);
       }
-    } catch (error) {
-      this.error.set(apiErrorMessage(error, action === 'evacuate' ? t().nodes.detail.evacuateFailed : t().nodes.detail.restoreFailed));
+    } catch (failure) {
+      error.set(apiErrorMessage(failure, action === 'evacuate' ? t().nodes.detail.evacuateFailed : t().nodes.detail.restoreFailed));
     } finally {
       this.busy.set('');
       await this.load();
     }
+    return done;
   }
 
   protected kind(disk: HardwareDisk): string {
@@ -488,9 +499,15 @@ export class NodePage {
     return this.monitor.samples().map((s) => s.members[this.name()]?.gpus?.find((g) => g.pci === pci)?.[figure] ?? null);
   }
 
+  /** `stale`: the last sample is too old to stand for now, so the card greys. */
   protected gpuState(live: MonitorGpu | null, value: number | null | undefined) {
     if (!this.monitor.latest()) return 'loading' as const;
-    return live && value != null ? ('ok' as const) : ('nodata' as const);
+    if (!live || value == null) return 'nodata' as const;
+    return this.monitor.stale() ? ('stale' as const) : ('ok' as const);
+  }
+
+  protected staleNote(): string {
+    return this.monitor.stale() ? t().common.lastReading(formatWhen(this.monitor.sampleAt())) : '';
   }
 
   protected unit(value: number | null | undefined, unit: string, digits?: number): string {

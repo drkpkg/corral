@@ -129,6 +129,10 @@ export const es = {
     created: (name: string) => `Snapshot «${name}» creado.`,
     restored: (name: string) => `Snapshot «${name}» restaurado.`,
     deleted: (name: string) => `Snapshot «${name}» eliminado.`,
+    deleteHeading: (name: string) => `Eliminar el snapshot ${name}`,
+    deleteWarning: (instance: string, when: string) =>
+      `Se borra el snapshot de ${instance} tomado el ${when}. No se puede deshacer.`,
+    deleteAction: 'Eliminar snapshot',
   },
   backups: {
     title: 'Backups',
@@ -143,6 +147,10 @@ export const es = {
     pages: 'Páginas de backups',
     created: (name: string) => `Backup «${name}» creado.`,
     deleted: (name: string) => `Backup «${name}» eliminado.`,
+    deleteHeading: (name: string) => `Eliminar el backup ${name}`,
+    deleteWarning: (instance: string, when: string) =>
+      `Se borra el backup de ${instance} creado el ${when}. No se puede deshacer.`,
+    deleteAction: 'Eliminar backup',
   },
   activity: {
     empty: 'Sin acciones directas.',
@@ -415,6 +423,9 @@ export const en: typeof es = {
     created: (name) => `Snapshot “${name}” created.`,
     restored: (name) => `Snapshot “${name}” restored.`,
     deleted: (name) => `Snapshot “${name}” deleted.`,
+    deleteHeading: (name) => `Delete snapshot ${name}`,
+    deleteWarning: (instance, when) => `This deletes the snapshot of ${instance} taken on ${when}. It cannot be undone.`,
+    deleteAction: 'Delete snapshot',
   },
   backups: {
     title: 'Backups',
@@ -429,6 +440,9 @@ export const en: typeof es = {
     pages: 'Backup pages',
     created: (name) => `Backup “${name}” created.`,
     deleted: (name) => `Backup “${name}” deleted.`,
+    deleteHeading: (name) => `Delete backup ${name}`,
+    deleteWarning: (instance, when) => `This deletes the backup of ${instance} made on ${when}. It cannot be undone.`,
+    deleteAction: 'Delete backup',
   },
   activity: {
     empty: 'No direct actions.',

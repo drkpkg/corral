@@ -102,7 +102,7 @@ import { NodeCardComponent } from './node-card.component';
       }
     </div>
 
-    <corral-dialog [heading]="ticket() ? t().nodes.join.heading(ticket()!.name) : t().nodes.list.add" [open]="adding()" (closed)="closeAdd()">
+    <corral-dialog [heading]="ticket() ? t().nodes.join.heading(ticket()!.name) : t().nodes.list.add" [open]="adding()" [busy]="busy() === 'add'" (closed)="closeAdd()">
       @if (ticket(); as issued) {
         @if (joined()) {
           <corral-alert tone="success">{{ t().nodes.join.online(issued.name) }}</corral-alert>
@@ -152,7 +152,7 @@ import { NodeCardComponent } from './node-card.component';
             </corral-field>
           }
           <div class="flex justify-end gap-2" corralFormActions>
-            <button corralButton type="button" (click)="adding.set(false)">{{ t().common.cancel }}</button>
+            <button corralButton type="button" [disabled]="busy() === 'add'" (click)="adding.set(false)">{{ t().common.cancel }}</button>
             <button corralButton="primary" type="submit" [busy]="busy() === 'add'"
                     [disabled]="!!busy() || !newName || !newAddress || join()?.status !== 'ok'">
               {{ busy() === 'add' ? t().nodes.join.creatingToken : t().nodes.join.createToken }}

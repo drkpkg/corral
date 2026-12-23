@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 
 import { apiErrorMessage, apiProblems } from '../../core/api-error';
@@ -8,14 +9,18 @@ import { AuthService } from '../../core/auth.service';
 import { t } from '../../core/i18n';
 import { formatBytes, formatWhen } from '../../shared/format';
 import { CORRAL_UI } from '../../shared/ui';
+import { losses } from './losses';
 
 /**
  * A plan, to read before applying (ADR 0005). Apply sends exactly this plan's id: the server
  * recomputes it and refuses if anything it was made from has changed.
+ *
+ * A delete plan also lists what is gone afterwards and asks for the stack's name, as deleting
+ * one unmanaged instance does (docs/design.md, "Confirmation").
  */
 @Component({
   selector: 'corral-plan',
-  imports: [RouterLink, ...CORRAL_UI],
+  imports: [FormsModule, RouterLink, ...CORRAL_UI],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (plan(); as p) {
@@ -61,6 +66,24 @@ import { CORRAL_UI } from '../../shared/ui';
         }
       </corral-card>
 
+      @if (p.kind === 'delete' && p.status === 'ready') {
+        <corral-card [heading]="t().plans.lost.heading" class="mb-4">
+          <ul class="flex flex-col gap-1 text-small">
+            @for (loss of lost(); track $index) {
+              <li class="text-danger">
+                @switch (loss.kind) {
+                  @case ('instance') { {{ t().plans.lost.instance }} <code>{{ loss.name }}</code>{{ t().plans.lost.instanceWith }} }
+                  @case ('volume') { {{ t().plans.lost.volume }} <code>{{ loss.name }}</code>{{ t().plans.lost.volumeWith }} }
+                  @default { {{ t().plans.lost.route }} <code>{{ loss.name }}</code>{{ t().plans.lost.routeWith }} }
+                }
+              </li>
+            } @empty {
+              <li class="text-ink-soft">{{ t().plans.lost.nothing }}</li>
+            }
+          </ul>
+        </corral-card>
+      }
+
       @if (error()) {
         <corral-alert tone="danger" class="mb-4">
           {{ error() }}
@@ -71,12 +94,22 @@ import { CORRAL_UI } from '../../shared/ui';
       }
 
       @if (p.status === 'ready' && auth.can('operator')) {
-        <div class="flex flex-wrap items-center gap-3">
-          <button [corralButton]="p.kind === 'delete' ? 'danger' : 'primary'" type="button"
-                  (click)="apply()" [disabled]="busy()">
-            {{ p.kind === 'delete' ? t().plans.applyDelete : t().plans.applyChanges }}
-          </button>
-        </div>
+        @if (p.kind === 'delete') {
+          <form ngNativeValidate class="flex flex-wrap items-start gap-3" (ngSubmit)="apply()">
+            <corral-field [label]="t().common.typeToConfirm(p.stack)" controlId="confirm-stack">
+              <input corralControl id="confirm-stack" name="confirm" class="w-64 font-mono" autocomplete="off" [(ngModel)]="typed" />
+            </corral-field>
+            <div class="pt-6.5">
+              <button corralButton="danger" type="submit" [busy]="busy()" [disabled]="busy() || typed !== p.stack">
+                {{ t().plans.applyDelete }}
+              </button>
+            </div>
+          </form>
+        } @else {
+          <div class="flex flex-wrap items-center gap-3">
+            <button corralButton="primary" type="button" (click)="apply()" [disabled]="busy()">{{ t().plans.applyChanges }}</button>
+          </div>
+        }
       } @else if (p.status === 'stale') {
         <corral-alert tone="warning">{{ t().plans.stale }}</corral-alert>
       }
@@ -98,6 +131,9 @@ export class PlanPage {
   protected readonly error = signal('');
   protected readonly problems = signal<string[]>([]);
   protected readonly t = t;
+  /** The stack's name, typed to apply a delete plan. */
+  protected typed = '';
+  protected readonly lost = computed(() => losses(this.plan()?.actions ?? []));
 
   protected readonly heading = computed(() => {
     const plan = this.plan();
@@ -129,6 +165,10 @@ export class PlanPage {
   }
 
   protected async apply(): Promise<void> {
+    const plan = this.plan();
+    if (plan?.kind === 'delete' && this.typed !== plan.stack) {
+      return;
+    }
     this.busy.set(true);
     this.error.set('');
     this.problems.set([]);

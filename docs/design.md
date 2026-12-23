@@ -71,8 +71,8 @@ a colour or a shape (ADR 0005).
   Its label is a verb with an object ("Eliminar instancia"). While it runs, `[busy]` is set and
   the label is the gerund ("Eliminando…").
 - **MetricCard**: a label and its share, "used of total", a bar coloured at 75 % and 90 %, and a
-  line of meta. Its states are loading, partial ("2 de 3 nodos reportando"), stale (greyed) and
-  no data (a dash and a striped bar).
+  line of meta. Its states are loading, partial ("2 de 3 nodos reportando"), stale (greyed, with
+  "Última lectura hace 40 s"; see "Connection") and no data (a dash and a striped bar).
 - **ResourceUsageBar** (`corral-usage-bar`): the same thresholds. Without a limit it is striped
   and says "sin límite".
 - **NodeHealthCard** (`features/nodes/node-card.component.ts`), and the **DataTable** of
@@ -81,9 +81,11 @@ a colour or a shape (ADR 0005).
   (`aria-selected`). 10 rows to a page (`corral-pager`).
 - **Tabs**: the instance detail always has eight, in this order. Resumen, Logs, Recursos,
   Almacenamiento, Red, Snapshots, Backups, Actividad. An admin also sees Archivos, before
-  Actividad.
-- **Dialog**: on native `<dialog>`. A destructive one lists what goes and what stays, and asks for
-  the name typed back.
+  Actividad. The three with forms (Recursos, Snapshots, Backups) stay mounted, so a look at
+  another tab loses nothing typed.
+- **Dialog**: on native `<dialog>`. A destructive one lists what goes and what stays. What it asks
+  for is in "Confirmation". While its action runs it is `[busy]` and stays open, and a refusal
+  shows inside it, above its buttons.
 - **Alert**: info, success and warning are `role="status"`. Danger is `role="alert"` and stays
   until it is resolved.
 - **Toast**: bottom left, at most three, gone after 5 s, paused while hovered. A toast is never
@@ -99,7 +101,8 @@ The examples are es-BO; in English the decimal is a point and the words are Engl
 - Memory and disk are in binary units, the network in bits per second, with a thin space before
   the unit.
 - Times are relative under 24 h ("hace 2 min") and absolute after ("13/10 18:40"). The tooltip
-  always gives the full date and zone.
+  always gives the full date and zone. A relative time counts on while it is on screen
+  (`core/clock.ts`).
 - Unknown is never 0: a dash in tables, "Sin datos" in cards.
 
 ## Copy
@@ -117,6 +120,64 @@ The interface shows; it does not explain itself.
   fills it. `corral-empty-state` takes a `hint` only for a reason the reader could not guess.
 - Destructive dialogs keep what is lost and what is kept. Security facts (secrets in backups,
   tokens shown once) stay visible.
+
+## Dashboard
+
+The dashboard opens with "Requiere atención", a list of what someone should look at, worst first
+(`features/dashboard/attention.ts`):
+
+1. a node that is offline, a stack whose last operation failed, and an Incus warning of high
+   severity;
+2. what corral does not know: a node it could not read, a stack whose last operation was not
+   confirmed, and the warnings themselves when Incus could not be asked;
+3. a degraded node, and a warning of moderate severity;
+4. warnings of low severity, and after them the ones an operator marked as seen.
+
+Each row says why it is there and links to its node, stack or instance. An operator marks a
+warning as seen from the row. The card is hidden while the list is empty. Below it come the
+capacity cards, the nodes, and every instance with the selected one's lines.
+
+## Connection
+
+The panel says when what it shows is old.
+
+- When corral does not answer, the shell shows one banner above every page: "Sin conexión con
+  corral.", the time of the last answer, and Reintentar. The panel asks corral again every 5 s,
+  and the pages read again when it answers. While the banner shows, a page adds no error of its
+  own for the same failure (`core/connection.service.ts`).
+- "Does not answer" is a request with no response, or a 502, 503 or 504 without a problem body,
+  which is a proxy answering for corral. corral's own 502 and 503 carry one (Incus or the KDC did
+  not answer) and are shown by the page that asked (`core/api-error.ts`).
+- A monitor sample older than 15 s is stale. The cards that show it turn grey and say "Última
+  lectura hace 40 s". The instance table and the node cards drop its figures: a dash, or "Sin
+  métricas". The age counts from the sample's arrival, so a browser clock that differs from the
+  server's changes nothing (`core/monitor.service.ts`, `core/cluster.store.ts`).
+
+## Forms
+
+- A form resets after its own success and at no other time. A refused save, a poll and any other
+  action on the page leave its fields as they are. While nothing was typed, a form follows what
+  the server holds (`features/instances/draft.ts`).
+- A refusal shows next to what caused it: inside the open dialog, or under the form that was
+  sent. The alert at the top of a page is for a failed read and for the header's actions.
+- On the instance page each tab with a form is a component with its own state
+  (`features/instances/resources.component.ts`, `snapshots.component.ts`,
+  `backups.component.ts`). They share one runner, `InstanceActions`, which reads the instance
+  again after every action and resets nothing.
+
+## Confirmation
+
+What a delete asks for follows what it destroys.
+
+| What goes | What is asked |
+| --- | --- |
+| A snapshot, an instance backup, a file, a cached image | One dialog that names it, with a danger button |
+| An unmanaged instance or a backup target; restoring a snapshot, rebuilding, evacuating a node | The name typed back |
+| A stack, on its delete plan | The list of what is lost for good (instances, volumes, routes), then the stack's name typed back |
+
+While a dialog's action runs, Escape, the backdrop and Cancelar do nothing, and the dialog stays
+open until the answer is in. A refusal shows inside it and keeps what was typed. Success closes
+it.
 
 ## Navigation
 

@@ -16,6 +16,8 @@ export abstract class LiveStream<T> {
 
   readonly items = signal<T[]>([]);
   readonly connected = signal(false);
+  /** When the last live item arrived, on this browser's clock; null when only the history has. */
+  readonly receivedAt = signal<number | null>(null);
 
   private socket: WebSocket | null = null;
   private users = 0;
@@ -69,11 +71,13 @@ export abstract class LiveStream<T> {
       const history = this.history(message);
       if (history) {
         this.items.set(history.slice(-this.keep));
+        this.receivedAt.set(null);
         return;
       }
       const item = this.item(message);
       if (item) {
         this.items.update((list) => [...list, item].slice(-this.keep));
+        this.receivedAt.set(Date.now());
       }
     };
     socket.onclose = (event) => {

@@ -120,7 +120,7 @@ import { kindLabel, location } from './targets';
 
     <corral-target-form (saved)="load()" (failed)="error.set($event)" />
 
-    <corral-dialog [heading]="t().backups.deleteHeading(deleting()?.name ?? '')" [open]="!!deleting()" (closed)="deleting.set(null)">
+    <corral-dialog [heading]="t().backups.deleteHeading(deleting()?.name ?? '')" [open]="!!deleting()" [busy]="removing()" (closed)="deleting.set(null)">
       @if (deleting(); as target) {
         <p class="text-small">{{ t().backups.deleteExplain }}</p>
         <form ngNativeValidate class="flex flex-col gap-4" (ngSubmit)="remove(target)">
@@ -131,7 +131,7 @@ import { kindLabel, location } from './targets';
             <corral-alert tone="danger">{{ deleteError() }}</corral-alert>
           }
           <div class="flex justify-end gap-2">
-            <button corralButton type="button" (click)="deleting.set(null)">{{ t().common.cancel }}</button>
+            <button corralButton type="button" [disabled]="removing()" (click)="deleting.set(null)">{{ t().common.cancel }}</button>
             <button corralButton="danger" type="submit" [busy]="removing()" [disabled]="removing() || confirmation !== target.name">
               {{ removing() ? t().common.deleting : t().backups.deleteTarget }}
             </button>

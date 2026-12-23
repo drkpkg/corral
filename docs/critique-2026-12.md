@@ -57,6 +57,10 @@ no longer add a member.
 
 ### P1. Interface problems
 
+Items 1 to 6 were fixed on 2026-12-23, after this review. What the panel now does is in
+`docs/design.md` ("Dashboard", "Connection", "Forms", "Confirmation"). The fixes have unit tests
+and were not looked at again in a browser. Item 7 is open.
+
 | # | Problem | Evidence | Where | Fix |
 | --- | --- | --- | --- | --- |
 | 1 | The dashboard shows only healthy signals while two stacks are `unknown`. | browser | `dashboard.page.ts:130` checks nodes only | A "Needs attention" list of nodes, stacks and warnings, ordered by severity |
@@ -80,7 +84,8 @@ no longer add a member.
 - Placement needs outside knowledge. The node selector shows names without free memory. CPU and
   memory limits are edited as raw keys.
 - Instance polling continues after leaving the page when a read was in flight
-  (`instance.page.ts:917`). Each such exit adds another loop.
+  (`instance.page.ts:917`). Each such exit adds another loop. Fixed on 2026-12-23 with the P1
+  items: a read that ends after the page is gone starts no new one.
 - A frozen instance shows "0 / limit" memory (`instance-table.component.ts:279`), against the
   rule that unknown is not zero. Code only.
 - A backend restart looks like a sign-out (`auth.service.ts:42`), and an expired session drops

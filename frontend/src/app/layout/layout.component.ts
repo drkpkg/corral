@@ -1,8 +1,11 @@
-import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, inject, signal } from '@angular/core';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 
 import { AuthService } from '../core/auth.service';
+import { startClock } from '../core/clock';
+import { ConnectionService } from '../core/connection.service';
 import { Messages, t } from '../core/i18n';
+import { formatAbsolute } from '../shared/format';
 import { CORRAL_UI, ToastsComponent } from '../shared/ui';
 
 interface NavItem {
@@ -28,7 +31,8 @@ const NAV: NavItem[] = [
 
 /**
  * The signed-in shell (docs/design.md, "Dashboard"): a brand sidebar with the sections and who
- * is signed in, and the view beside it. Below the sidebar's width the two stack.
+ * is signed in, and the view beside it. Below the sidebar's width the two stack. It also holds
+ * the one connection banner (docs/design.md, "Connection") and the clock that makes ages count.
  */
 @Component({
   selector: 'corral-layout',
@@ -66,19 +70,40 @@ const NAV: NavItem[] = [
           </button>
         </div>
       </nav>
-      <!-- Each view's host element is the outlet's sibling: its sections get the gap. -->
-      <main class="min-w-0 max-w-full flex-[999_1_560px] px-4 py-6 sm:px-8 [&>*:not(router-outlet)]:flex [&>*:not(router-outlet)]:flex-col [&>*:not(router-outlet)]:gap-5">
-        <router-outlet />
-      </main>
+      <div class="flex min-w-0 max-w-full flex-[999_1_560px] flex-col">
+        @if (connection.lost()) {
+          <corral-alert tone="danger" [heading]="t().shell.connection.lost" class="sticky top-0 z-30 mx-4 mt-4 shadow-raised sm:mx-8">
+            <span>{{ t().shell.connection.detail(lastAnswer()) }}</span>
+            <button corralButton size="sm" type="button" class="ml-auto" [busy]="connection.checking()" [disabled]="connection.checking()" (click)="connection.check()">
+              {{ connection.checking() ? t().shell.connection.checking : t().common.retry }}
+            </button>
+          </corral-alert>
+        }
+        <!-- Each view's host element is the outlet's sibling: its sections get the gap. -->
+        <main class="min-w-0 px-4 py-6 sm:px-8 [&>*:not(router-outlet)]:flex [&>*:not(router-outlet)]:flex-col [&>*:not(router-outlet)]:gap-5">
+          <router-outlet />
+        </main>
+      </div>
     </div>
     <corral-toasts />
   `,
 })
 export class LayoutComponent {
   protected readonly auth = inject(AuthService);
+  protected readonly connection = inject(ConnectionService);
   protected readonly nav = NAV;
   protected readonly leaving = signal(false);
   protected readonly t = t;
+
+  constructor() {
+    inject(DestroyRef).onDestroy(startClock());
+  }
+
+  /** The banner is a live region, so it shows a fixed time: an age would be read out again each time it counts. */
+  protected lastAnswer(): string {
+    const at = this.connection.lastAnswerAt();
+    return at === null ? '' : formatAbsolute(at);
+  }
 
   protected roleLabel(role: string): string {
     return t().shell.roles[role] ?? role;
