@@ -37,6 +37,11 @@ the first apply on the lab had to answer:
   covers `control` mode (ADR 0010). Every member's bridge can use the same subnet, so the address
   means nothing from another host: measured on 2026-12-23, a stack on `node02` was called ready
   because an unrelated instance on `node01` had its address and answered 200.
+- **The probes of a temporary copy run from inside the instance**, through Incus's `port-forward`,
+  because nothing outside its network reaches it (ADR 0020, "As built: step 5"). `vantage.py` picks
+  one of the three places.
+- A virtual machine's interface is not `eth0`, so corral finds its address by the NIC's MAC. Before
+  2026-12-23 a `tcp` or `http` ready probe on a virtual machine never passed.
 - **A check counts only once it has passed.** A ready probe or a route check whose last step did
   not succeed is planned again, even when nothing is left to build
   (`domains/operations/evidence.py`). Before 2026-12-23 the next plan left it out, and a stack that

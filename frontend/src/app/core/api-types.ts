@@ -134,6 +134,16 @@ export interface InventoryInstance {
   managed: boolean;
   /** The networks its NICs join: a managed network, or a host interface (`parent`). */
   networks: string[];
+  copy_of: CopyOf | null;
+}
+
+/**
+ * The stack an object is a temporary copy of, made to verify a backup (ADR 0020). The copy's own
+ * `stack` is an id that no listed stack has.
+ */
+export interface CopyOf {
+  id: string;
+  name: string;
 }
 
 export interface InventoryNetwork {
@@ -152,6 +162,7 @@ export interface InventoryVolume {
   used_by: string[];
   stack: string | null;
   managed: boolean;
+  copy_of: CopyOf | null;
 }
 
 export interface InventoryView {
@@ -223,6 +234,28 @@ export interface Stack {
   services?: StackService[];
   /** In the list only. null: its applied revision declares no `backups`. */
   backups?: StackBackupState | null;
+  /** One stack's only: its last deletion, while it runs or when it did not end well. */
+  deletion?: StackDeletion | null;
+}
+
+/** How far a backup is taken: `verified` restores it to an isolated copy, `readable` reads it back. */
+export type BackupLevel = 'verified' | 'readable' | 'stored';
+
+/** `none`: no last backup is taken. */
+export type LastBackupLevel = BackupLevel | 'none';
+
+export interface StackDeletion {
+  plan: string;
+  status: 'running' | 'completed' | 'failed' | 'unknown';
+  asked: LastBackupLevel;
+  backup: string | null;
+  /** False: nothing of the stack has been deleted. */
+  destroying: boolean;
+  /** The open one, or the last. */
+  operation: number | null;
+  error: string | null;
+  created_at: string;
+  finished_at: string | null;
 }
 
 export interface StackService {
@@ -268,6 +301,37 @@ export interface Plan {
   notes: string[];
   routes?: Route[];
   books: Record<string, number>;
+  /** null on an apply plan, and on a delete plan made by an older corral. */
+  last_backup?: LastBackup | null;
+}
+
+export interface LastBackup {
+  /**
+   * `take`: a backup is taken before anything is deleted. `reuse`: an earlier deletion was cut
+   * short and its backup is used. `skipped`: none is taken. `none`: the stack declares no backups.
+   */
+  state: 'take' | 'reuse' | 'skipped' | 'none';
+  asked: LastBackupLevel;
+  /** What the manifest asks for when the request says nothing. */
+  manifest: 'verified' | 'readable' | 'none';
+  /** Who decided `asked`. */
+  by: 'manifest' | 'plan';
+  target: string | null;
+  /** With `reuse`, the backup that is used. */
+  backup: string | null;
+  volumes: string[];
+  /** The stack's volumes this backup does not hold. */
+  lost: string[];
+  /** How many commands run before the volumes are frozen. */
+  pre: number;
+}
+
+/** In a refused delete plan, when the last backup is why. */
+export interface LastBackupRefusal {
+  asked: LastBackupLevel;
+  manifest: LastBackup['manifest'];
+  /** The lower levels accepted now, highest first. */
+  offers: LastBackupLevel[];
 }
 
 export interface OperationStep {
@@ -287,11 +351,12 @@ export interface OperationStep {
  * `backup` freezes the volumes, `backup-store` sends them. `restore-import` reads a backup's
  * volumes into new ones while the stack runs, `restore` puts them in place with the services
  * stopped, and `restore-clear` deletes what a restore kept or left. `backup-prune` is the weekly
- * cleanup of a stack's backups, and `backup-forget` deletes one (ADR 0020).
+ * cleanup of a stack's backups, and `backup-forget` deletes one. `backup-verify` restores a backup
+ * to a temporary copy and probes it, and `verify-clear` removes the copy (ADR 0020).
  */
 export type OperationKind =
   | 'apply' | 'delete' | 'backup' | 'backup-store' | 'backup-check' | 'backup-prune' | 'backup-forget'
-  | 'restore-import' | 'restore' | 'restore-clear';
+  | 'backup-verify' | 'verify-clear' | 'restore-import' | 'restore' | 'restore-clear';
 
 export interface Operation {
   id: number;
@@ -301,8 +366,14 @@ export interface Operation {
   plan: string | null;
   /** The restore it belongs to. */
   restore: string | null;
-  /** The operation that follows it in the same restore. */
+  /** The delete plan it belongs to: its last backup's operations, and the deletion itself. */
+  deletion: string | null;
+  /** The verification it belongs to. */
+  verification: string | null;
+  /** The operation to follow after this one. */
   next: number | null;
+  /** This one completed and its deletion could not go on after it: nothing was deleted. */
+  stopped?: { status: 'failed' | 'unknown'; error: string | null } | null;
   stack: string | null;
   error: string | null;
   created_by: string;
@@ -375,6 +446,7 @@ export interface InstanceDetail {
   /** Incus's unresolved warnings about this instance; null when they could not be read. */
   warnings: IncusWarning[] | null;
   displays: InstanceDisplay[];
+  copy_of: CopyOf | null;
 }
 
 /** An instance config key as the running Incus documents it. `<name>` is a placeholder. */
@@ -771,10 +843,13 @@ export interface Backup {
   stack: string;
   target: string;
   encrypted: boolean;
-  /** `stored`: all of it is on the target. `readable`: corral read it all back and it matched. */
-  status: 'running' | 'stored' | 'readable' | 'failed' | 'unknown' | 'deleting';
+  /**
+   * `stored`: all of it is on the target. `readable`: corral read it all back and it matched.
+   * `verified`: it was restored to a copy of its stack, and the copy's services answered.
+   */
+  status: 'running' | 'stored' | 'readable' | 'verified' | 'failed' | 'unknown' | 'deleting';
   revision: number;
-  /** It has its description, and is stored or readable. */
+  /** It has its description, and is complete. */
   restorable: boolean;
   /** `size` is the volume's declared size, `bytes` its archive's. */
   volumes: { name: string; size: string; bytes: number | null; sha256: string | null }[];
@@ -791,6 +866,11 @@ export interface Backup {
   readable_at: string | null;
   /** It is being read back now. Its status stays what it was until that ends. */
   checking: boolean;
+  verified_at: string | null;
+  /** Why its last verification did not end in `verified`. The backup can still be good. */
+  verify_error: string | null;
+  /** It is being verified now. Its status stays what it was until that ends. */
+  verifying: boolean;
   /** When it was due. null: taken by hand. */
   scheduled_for: string | null;
   /** Its stack is gone, so there is no page to link to. */
@@ -814,8 +894,11 @@ export interface ScheduledRun {
   backup: string | null;
 }
 
-/** `not-started`: the run did not start. `unreadable`: the last check could not confirm the backup. */
-export type BackupAttentionKind = 'failed' | 'not-started' | 'unreadable';
+/**
+ * `not-started`: the run did not start. `unreadable`: the last check could not confirm the backup.
+ * `unverified`: the last verification did not. `copy-left`: a temporary copy could not be removed.
+ */
+export type BackupAttentionKind = 'failed' | 'not-started' | 'unreadable' | 'unverified' | 'copy-left';
 
 /** How a stack's scheduled backups are going. */
 export interface StackBackupState {
@@ -838,10 +921,41 @@ export interface StackSchedule extends StackBackupState {
   pre: { service: string; exec: string[]; timeout: string }[];
   check: { schedule: string; next_at: string | null; last: ScheduledRun | null };
   prune: { next_at: string | null; last: ScheduledRun | null };
+  verify: {
+    /** What the manifest asks for. */
+    level: 'readable' | 'verified';
+    before_delete: boolean;
+    /** Why this stack cannot be copied. Its backups then stay at `readable`. */
+    blocked: string[];
+  };
+}
+
+/** The temporary copy a verification makes. `left`: its removal failed, and corral tries again. */
+export interface StackCopy {
+  id: string;
+  backup: string | null;
+  member: string;
+  status: 'running' | 'removing' | 'left';
+  since: string;
+  error: string | null;
+  operation: number | null;
+}
+
+/** One of a stack that has no scheduled backups to tell it with: it was deleted, or has none now. */
+export interface LeftCopy extends StackCopy {
+  stack: string;
+  stack_deleted: boolean;
+}
+
+export interface StacksView {
+  stacks: Stack[];
+  copies_left: LeftCopy[];
 }
 
 export interface BackupsView {
   backups: Backup[];
+  /** Every stack's list only. */
+  copies_left?: LeftCopy[];
   /** Every stack's list only. One stack's has it in `schedule`. */
   time_zone?: string;
   /** One stack's list only. null: it is backed up by hand only. */
@@ -850,6 +964,8 @@ export interface BackupsView {
   runs?: ScheduledRun[];
   /** One stack's list only: the volumes its applied revision marks `backup: true`. */
   volumes?: string[];
+  /** One stack's list only. null: there is none now. */
+  copy?: StackCopy | null;
 }
 
 export interface RestoreTargetVolume {
@@ -955,7 +1071,7 @@ export interface RestorePlan extends PlanBase {
     id: string;
     stack: string;
     target: string;
-    status: 'stored' | 'readable';
+    status: BackupLevel;
     revision: number;
     created_at: string;
     same_stack: boolean;

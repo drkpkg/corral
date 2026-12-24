@@ -1,6 +1,14 @@
 """corral's Incus client (ADR 0002). Nothing outside this package talks to Incus."""
 
-from infrastructure.incus.client import IncusClient, Resource, disk_usage, probe_server_certificate
+from infrastructure.incus.client import (
+    IncusClient,
+    PortStream,
+    Resource,
+    disk_usage,
+    global_addresses,
+    probe_server_certificate,
+    users,
+)
 from infrastructure.incus.errors import (
     CertificateMismatch,
     IncusError,
@@ -27,8 +35,11 @@ __all__ = [
     "UNMANAGED",
     "Unmanaged",
     "OwnershipError",
+    "PortStream",
     "PreconditionFailed",
     "disk_usage",
+    "global_addresses",
+    "users",
     "probe_server_certificate",
     "Resource",
     "Scope",

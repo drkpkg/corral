@@ -15,11 +15,14 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from domains.backups import description, restore_actions, restore_plan, targets
+from domains.backups import description, restore_actions, restore_plan
 from domains.backups import service as backups
-from domains.backups.models import Backup, Restore, Target
+from domains.backups import source as sources
+from domains.backups.models import Backup, Restore
 from domains.backups.port import EngineError
-from domains.backups.restore_plan import ACCEPT_SPOOL, IMPORT, SAME, SET, SWAP, Asked
+from domains.backups.restore_plan import IMPORT, SAME, SET, SWAP, Asked
+from domains.backups.source import Source
+from domains.backups.spool import ACCEPT_SPOOL
 from domains.cluster.connection import incus_for, registered_cluster
 from domains.cluster.sizes import parse_size
 from domains.operations import dispatcher, runner
@@ -28,11 +31,9 @@ from domains.stacks import planner
 from domains.stacks import service as stacks
 from domains.stacks.models import Plan, Stack
 from infrastructure.database import db
-from shared.encryption import decrypt
 from shared.problem_details import ProblemDetailError
 
 UNFINISHED = ("failed", "unknown")
-_READ_TIMEOUT = 60                  # the description: one small file
 
 
 def _now():
@@ -73,35 +74,7 @@ def unplaced(stack_id: str, restore_id: str) -> list[str]:
 
 # -- what is asked for ----------------------------------------------------------------------------
 
-@dataclass(frozen=True)
-class _Source:
-    """Where a restore reads from: the backup, its stack and its target, with the key."""
-    backup: Backup
-    stack: Stack
-    target: Target
-    recovery_key: str
-
-    def repository(self):
-        return backups.repository(self.target, self.stack, self.recovery_key)
-
-    def described(self) -> description.Described:
-        with self.repository() as repository:
-            return description.read(repository, self.backup, self.recovery_key, _READ_TIMEOUT)
-
-    def credentials(self) -> list[str]:
-        return targets.credentials(self.target)
-
-
-def _source(backup: Backup) -> _Source:
-    key = backups.recovery_key_row()
-    if key is None:
-        raise _refuse("No recovery key", "This corral has no recovery key, and a backup's "
-                      "secrets are read with it.")
-    return _Source(backup, db.session.get(Stack, backup.stack_id),
-                   db.session.get(Target, backup.target_id), decrypt(key.key_encrypted))
-
-
-def _read(source: _Source) -> description.Described:
+def _read(source: Source) -> description.Described:
     """The backup's description, from the target. A plan is never built on one that could not
     be read."""
     try:
@@ -159,7 +132,7 @@ def map_problems(held: list[dict], declared: dict, wanted: dict) -> list[str]:
     return problems
 
 
-def _backup_section(source: _Source, stack: Stack, digest: str) -> dict:
+def _backup_section(source: Source, stack: Stack, digest: str) -> dict:
     backup = source.backup
     return {"id": backup.id, "stack": source.stack.name, "target": source.target.name,
             "status": backup.status, "revision": backup.revision,
@@ -167,14 +140,14 @@ def _backup_section(source: _Source, stack: Stack, digest: str) -> dict:
             "same_stack": backup.stack_id == stack.id, "description": digest}
 
 
-def _secrets(source: _Source, stack: Stack, revision,
+def _secrets(source: Source, stack: Stack, revision,
              described: description.Described) -> list[dict]:
     declared = sorted(revision.normalized["spec"].get("secrets") or {})
     return restore_plan.secret_states(declared, stacks.secret_values(stack.id),
                                       described.secrets, source.backup.stack_id == stack.id)
 
 
-def _backup_notes(source: _Source, stack: Stack, revision) -> list[str]:
+def _backup_notes(source: Source, stack: Stack, revision) -> list[str]:
     backup, notes = source.backup, []
     if backup.check_error:
         notes.append(f"the last check of this backup did not end well: {backup.check_error}")
@@ -192,7 +165,7 @@ def _ask_new(stack: Stack, restore_id: str, request: "_Request") -> tuple:
     refusal = backups.not_restorable(backup)
     if refusal:
         raise _refuse("Not a complete backup", refusal)
-    source = _source(backup)
+    source = sources.of(backup)
     revision = _map_revision(stack)
     problems = map_problems(backup.volumes, _declared(revision), wanted)
     if problems:
@@ -288,7 +261,7 @@ def _ask_continue(stack: Stack, request: "_Request") -> tuple:
         refusal = backups.not_restorable(backup)
         if refusal:
             raise _refuse("Not a complete backup", refusal)
-        source = _source(backup)
+        source = sources.of(backup)
         described = _read(source)
         section = _backup_section(source, stack, described.digest)
         secrets = _secrets(source, stack, revision, described)
@@ -447,12 +420,15 @@ def apply_plan(plan_id: str, principal: str) -> Operation:
         plan.status = "stale"
         db.session.commit()
         raise _refuse("Plan is stale", _STALE)
-    refusal = None if clears else _backup_refused(plan)
-    if refusal:
-        plan.status = "stale"
-        db.session.commit()
-        raise _refuse("Plan refused now", "What the plan was made from changed; plan again.",
-                      problems=[f"Not a complete backup: {refusal}"])
+    backup = None if clears else _locked_backup(plan)
+    if not clears and _reads(plan):
+        refusal = backups.not_restorable(backup) if backup else "its record is gone"
+        if refusal:
+            plan.status = "stale"
+            db.session.commit()
+            raise _refuse("Plan refused now", "What the plan was made from changed; plan again.",
+                          problems=[f"Not a complete backup: {refusal}"])
+        _refuse_if_moving(backup)
     operation = _open_clear(stack, plan, principal) if clears \
         else _open_restore(stack, plan, asked, principal)
     plan.status = "applied"
@@ -484,17 +460,31 @@ def _open_clear(stack: Stack, plan: Plan, principal: str) -> Operation:
                  plan.document["actions"], principal)
 
 
-def _backup_refused(plan: Plan) -> str | None:
-    """Why the backup can no longer be read from, when this plan still has to. Its record stays
-    locked until the restore is recorded: retention and a deletion lock it too, and after that
-    they see the restore that needs it (domains/backups/usage.py)."""
-    backup = db.session.execute(
+def _reads(plan: Plan) -> bool:
+    """Whether this plan still has to read the backup: a volume of it, or its secrets."""
+    return bool(_phase(plan, IMPORT)) or any(s["state"] == SET
+                                             for s in plan.document["secrets"])
+
+
+def _locked_backup(plan: Plan) -> Backup | None:
+    """The backup's record, locked until the restore is recorded: retention, a prune and a
+    deletion lock it too, and after that they see the restore that needs it
+    (domains/backups/usage.py)."""
+    return db.session.execute(
         db.select(Backup).filter_by(id=plan.document["backup"]["id"]).with_for_update()
         .execution_options(populate_existing=True)).scalar_one_or_none()
-    if not _phase(plan, IMPORT) and not any(s["state"] == SET
-                                            for s in plan.document["secrets"]):
-        return None
-    return backups.not_restorable(backup) if backup else "its record is gone"
+
+
+def _refuse_if_moving(backup: Backup) -> None:
+    """A prune moves what the repository keeps, and a deletion takes it away. Either may have
+    begun before this restore was there to be seen."""
+    moving = db.session.execute(db.select(Operation).filter(
+        Operation.stack_id == backup.stack_id, Operation.status.in_(OPEN),
+        Operation.kind.in_(("backup-prune", "backup-forget"))).limit(1)).scalar_one_or_none()
+    if moving is not None:
+        raise _refuse("An operation is open", f"Operation {moving.id} ({moving.kind}) is "
+                      f"{moving.status} on the backups this restore reads from. Apply the plan "
+                      f"once it ended.", operation=moving.id)
 
 
 def _open_restore(stack: Stack, plan: Plan, asked: Asked, principal: str) -> Operation:
@@ -579,43 +569,14 @@ def run_operation(operation_id: int) -> str:
             return "locked"
         try:
             status = _run(operation)
-            following = open_operation(operation.restore_id) if operation.restore_id else None
-            if following is not None and following.id > operation_id:
-                runner.queue(following)
+            runner.queue_following(operation)
             return status
         finally:
             db.session.remove()
 
 
-class _Once:
-    """One read of the backup's description for a whole operation. A read that failed is not
-    tried again: its values could then reach an error that was not told to hide them."""
-
-    def __init__(self, source: _Source):
-        self._source, self._result = source, None
-
-    def __call__(self) -> description.Described:
-        if self._result is None:
-            try:
-                self._result = self._source.described()
-            except (EngineError, description.Unusable) as error:
-                self._result = error
-        if isinstance(self._result, Exception):
-            raise self._result
-        return self._result
-
-
 def _gone():
     raise EngineError("the record of this restore's backup is gone")
-
-
-def _unread(error: Exception):
-    """In place of the repository when the backup's description could not be read: its secrets
-    are then not among what an error hides, so nothing else of it is read either."""
-    def refuse():
-        raise EngineError(f"the backup's description could not be read, and nothing else of "
-                          f"the backup is read without it: {error}")
-    return refuse
 
 
 def _run(operation: Operation) -> str:
@@ -631,9 +592,9 @@ def _run(operation: Operation) -> str:
     backup = db.session.get(Backup, restore.backup_id) if restore and restore.backup_id else None
     extras["repository"] = extras["described"] = _gone
     if backup is not None and operation.kind != "restore-clear":
-        source = _source(backup)
+        source = sources.of(backup)
         extras.update(recovery_key=source.recovery_key, repository=source.repository,
-                      described=_Once(source))
+                      described=sources.Once(source))
         hidden += [*source.credentials(), source.recovery_key]
         # The backup's secrets are hidden too wherever the backup is read anyway. A swap that
         # sets none does not read it: it has to end with the target down.
@@ -644,7 +605,7 @@ def _run(operation: Operation) -> str:
                 hidden += list(extras["described"]().secrets.values())
             except (EngineError, description.Unusable) as error:
                 # `set-secrets` fails on the same error, and so does an import that reads.
-                extras["repository"] = _unread(error)
+                extras["repository"] = sources.unread(error)
     with incus_for(registered_cluster()) as incus:
         return dispatcher.run(operation.id, actions=restore_actions.ACTIONS, incus=incus,
                               extras=extras, settle=settle, secrets=hidden)

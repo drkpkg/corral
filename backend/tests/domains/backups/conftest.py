@@ -4,6 +4,7 @@ real restic (ADR 0020)."""
 import os
 import threading
 import time
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import text
@@ -11,12 +12,16 @@ from sqlalchemy import text
 from domains.backups import service as backups
 from domains.backups.clock import Clock
 from domains.backups.models import Backup, ScheduledRun
+from domains.operations import runner
+from domains.stacks import service as stacks
 from infrastructure.database import db
+from infrastructure.incus.ownership import COPY_KEY
 from tests.domains.backups.engine import Target as MemoryTarget
 from tests.domains.stacks.conftest import (  # noqa: F401
     ADMIN,
     MANIFEST,
     OPERATOR,
+    VIEWER,
     api,
     apply,
     plan,
@@ -28,8 +33,12 @@ from tests.infrastructure.targets import servers
 
 MARKED = MANIFEST.replace("pgdata: {size: 2GiB}", "pgdata: {size: 2GiB, backup: true}")
 NIGHTLY = MARKED + "  backups: {schedule: '0 3 * * *', target: nas}\n"
+# Its check starts a temporary copy (domains/backups/verify.py).
+VERIFIED = MARKED + ("  backups: {schedule: '0 3 * * *', target: nas, "
+                     "verify: {restore: true, acceptUnknownSpool: true}}\n")
 DATA = os.urandom(200_000)
 URL = "/api/v1/stacks/shop/backups"
+MONDAY = datetime(2027, 3, 1, 12, tzinfo=UTC)       # when the stacks of the clock's tests apply
 GiB = 2**30
 
 
@@ -83,7 +92,15 @@ def memory(monkeypatch):
 
 
 @pytest.fixture
-def nightly(api, target, put, plan, apply, sim, memory, monkeypatch):  # noqa: F811
+def moment(monkeypatch):
+    """What time it is for an apply: MONDAY, then that of the last turn."""
+    now = {"at": MONDAY}
+    monkeypatch.setattr(stacks, "_now", lambda: now["at"])
+    return now
+
+
+@pytest.fixture
+def nightly(api, target, put, plan, apply, sim, memory, moment, monkeypatch):  # noqa: F811
     """`shop`, applied, with a backup every night at 03:00 UTC."""
     monkeypatch.setenv("TZ", "UTC")
     target()
@@ -94,11 +111,69 @@ def nightly(api, target, put, plan, apply, sim, memory, monkeypatch):  # noqa: F
 
 
 @pytest.fixture
-def turn(stacks_app):  # noqa: F811
+def verified_shop(api, target, put, plan, apply, sim, memory, moment, take,  # noqa: F811
+                  monkeypatch):
+    """`shop`, applied, whose backups are verified by starting a copy. Returns the id of one."""
+    monkeypatch.setenv("TZ", "UTC")
+    target()
+    assert put(VERIFIED).status_code == 201
+    assert apply(plan()["id"])["status"] == "completed"
+    for volume in sim.volumes.values():
+        volume["data"] = DATA
+    return take()["id"]
+
+
+@pytest.fixture
+def copies(sim):  # noqa: F811
+    """The names of what is in Incus of any temporary copy."""
+    def copies():
+        return sorted(key[-1] for held in (sim.instances, sim.volumes)
+                      for key, obj in held.items() if COPY_KEY in obj["config"])
+    return copies
+
+
+@pytest.fixture
+def follow(api):  # noqa: F811
+    """The operation and the ones after it, as the CLI follows them: [(kind, status), ...]."""
+    def follow(operation_id):
+        found = []
+        while operation_id is not None:
+            found.append(api.get(f"/api/v1/operations/{operation_id}",
+                                 headers=VIEWER).get_json())
+            operation_id = found[-1]["next"]
+        return found
+    return follow
+
+
+@pytest.fixture
+def queued(stacks_app, monkeypatch):  # noqa: F811
+    """Jobs wait in one queue instead of running where they are queued. `work(n)` runs the next
+    n of them, all of them without a number, one after the other as a worker does, and returns
+    the operations it ran."""
+    jobs = []
+
+    def enqueue(function, operation_id, *, first=False, **rest):
+        jobs.insert(0 if first else len(jobs), (function, operation_id))
+    monkeypatch.setattr(runner, "enqueue", enqueue)
+
+    def work(times=100):
+        ran = []
+        while jobs and len(ran) < times:
+            function, operation_id = jobs.pop(0)
+            ran.append(operation_id)
+            with stacks_app.app_context():
+                runner._named(function)(operation_id)
+        return ran
+    return work
+
+
+@pytest.fixture
+def turn(stacks_app, moment):  # noqa: F811
     """One turn of a clock at that moment."""
     clocks = {}
 
     def turn(now, clock="one"):
+        moment["at"] = now
         with stacks_app.app_context():
             try:
                 clocks.setdefault(clock, Clock()).turn(now)

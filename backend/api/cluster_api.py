@@ -10,6 +10,7 @@ from flask import Response, g, jsonify, request
 from api import api_v1
 from domains.cluster import images, joining, observation, pools, registration, trust, warnings
 from domains.cluster.connection import incus_for, registered_cluster
+from domains.stacks import service as stacks
 from shared.auth import require_role
 from shared.problem_details import ProblemDetailError
 
@@ -134,7 +135,7 @@ def cluster_pools():
 @require_role("viewer")
 def cluster_inventory():
     with incus_for(registered_cluster()) as incus:
-        return jsonify(observation.inventory(incus))
+        return jsonify(observation.inventory(incus, stacks.names_of))
 
 
 @api_v1.put("/cluster/pools/<pool>/members/<member>/backing")

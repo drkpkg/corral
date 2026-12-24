@@ -38,9 +38,9 @@ describe('the cluster store', () => {
     members: vi.fn(async () => ({ status: 'ok', members: [{ name: 'gb', status: 'Online', roles: [], groups: [], message: '' }], quorum: null })),
     inventory: vi.fn(async () => ({
       status: 'ok', volumes: [], networks: [],
-      instances: [{ project: 'default', name: 'web', member: 'gb', type: 'container', status: 'Running', image: null, limits: {}, stack: null, managed: false, networks: [] }],
+      instances: [{ project: 'default', name: 'web', member: 'gb', type: 'container', status: 'Running', image: null, limits: {}, stack: null, managed: false, networks: [], copy_of: null }],
     })),
-    stacks: vi.fn(async () => ({ stacks: [] })),
+    stacks: vi.fn(async () => ({ stacks: [], copies_left: [] })),
     warnings: vi.fn(async () => ({ status: 'ok', warnings: [] })),
   };
   let store: ClusterStore;

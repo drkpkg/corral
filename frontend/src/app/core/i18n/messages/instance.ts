@@ -57,6 +57,7 @@ export const es = {
   },
   resources: {
     config: 'Configuración',
+    ofCopy: 'Es un clon temporal. corral lo creó para verificar una copia y lo borrará después.',
     managedBy: (stack: string) => `Gestionada por el stack ${stack}: se cambia en su manifest.`,
     newKey: (n: number) => `Clave nueva ${n}`,
     onRestart: 'al reiniciar',
@@ -352,6 +353,7 @@ export const en: typeof es = {
   },
   resources: {
     config: 'Configuration',
+    ofCopy: 'It is a temporary copy. corral made it to verify a backup and will delete it afterwards.',
     managedBy: (stack) => `Managed by the stack ${stack}: change it in its manifest.`,
     newKey: (n) => `New key ${n}`,
     onRestart: 'on restart',

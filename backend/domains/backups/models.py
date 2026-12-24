@@ -10,6 +10,15 @@ def _now():
     return datetime.now(UTC)
 
 
+# What is known of a complete backup, from the least (ADR 0020, "Verification"): it is on the
+# target; all of it was read back and is what was stored; its stack started from it.
+LEVELS = ("stored", "readable", "verified")
+
+
+def at_least(status: str, level: str) -> bool:
+    return status in LEVELS and LEVELS.index(status) >= LEVELS.index(level)
+
+
 class Target(db.Model):
     """A place backups go (ADR 0020). Its kind, prefix and encryption never change: the backups
     already there depend on them."""
@@ -53,8 +62,8 @@ class Backup(db.Model):
     target_id = db.Column(db.Integer, db.ForeignKey("backup_target.id"), nullable=False,
                           index=True)
     revision = db.Column(db.Integer, nullable=False)
-    # running | stored | readable | failed | unknown | deleting. The last one stays until its
-    # snapshots are forgotten, and is not restored from.
+    # running | stored | readable | verified (LEVELS) | failed | unknown | deleting. The last one
+    # stays until its snapshots are forgotten, and is not restored from.
     status = db.Column(db.String(16), nullable=False, default="running")
     # One object per volume: name, project, member, pool, source, copy and size from the start;
     # stored, bytes, sha256 and added once it is on the target.
@@ -63,6 +72,9 @@ class Backup(db.Model):
     error = db.Column(db.Text)
     readable_at = db.Column(db.DateTime(timezone=True))
     check_error = db.Column(db.Text)                            # None when the last check passed
+    verified_at = db.Column(db.DateTime(timezone=True))
+    # Why it is not known to be `verified`, when that was asked for. None once it is.
+    verify_error = db.Column(db.Text)
     created_by = db.Column(db.String(255), nullable=False)
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=_now)
     finished_at = db.Column(db.DateTime(timezone=True))
@@ -126,3 +138,35 @@ class Restore(db.Model):
     created_by = db.Column(db.String(255), nullable=False)
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=_now)
     finished_at = db.Column(db.DateTime(timezone=True))
+
+
+class Verification(db.Model):
+    """One temporary copy of a stack, made from a backup to see whether it starts (ADR 0020, "As
+    built: step 5"). Its id is the `user.corral.stack` of everything the copy has in Incus, and
+    is no stack's. The row stays; the copy is gone once `removed_at` is set."""
+
+    __tablename__ = "backup_verification"
+    __table_args__ = (
+        Index("backup_verification_one_copy", "stack_id", unique=True,
+              postgresql_where=text("removed_at IS NULL")),
+    )
+
+    id = db.Column(db.String(36), primary_key=True)
+    stack_id = db.Column(db.String(36), db.ForeignKey("stack.id"), nullable=False, index=True)
+    backup_id = db.Column(db.String(36), db.ForeignKey("backup.id", ondelete="SET NULL"),
+                          index=True)
+    revision = db.Column(db.Integer, nullable=False)            # the backup's
+    project = db.Column(db.String(63), nullable=False)
+    member = db.Column(db.String(63), nullable=False)
+    # One object per volume of the copy: name, pool, size, copy (its name in Incus) and restored;
+    # for a restored one also stored, bytes, sha256, idmap, and imported once it is whole.
+    volumes = db.Column(db.JSON, nullable=False)
+    # running | completed | failed | unknown
+    status = db.Column(db.String(16), nullable=False, default="running")
+    # What a failure says of the backup itself: `damaged`, `not-ready`, or None for nothing.
+    finding = db.Column(db.String(16))
+    error = db.Column(db.Text)                                  # redacted
+    created_by = db.Column(db.String(255), nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=_now)
+    finished_at = db.Column(db.DateTime(timezone=True))
+    removed_at = db.Column(db.DateTime(timezone=True))

@@ -9,6 +9,7 @@ It reads models only. The stack domain's planner asks it, so it cannot ask that 
 import shlex
 from dataclasses import dataclass
 
+from domains.backups import copying
 from domains.backups.models import RecoveryKey, Target
 from domains.stacks.models import Stack, StackRevision
 from infrastructure.database import db
@@ -23,7 +24,15 @@ class Declared:
     retention: dict             # daily, weekly, monthly: those given
     pre: tuple[dict, ...]       # service, exec, timeout
     check_schedule: str
+    restore: bool               # the check starts a copy of the stack, instead of only reading
+    before_delete: bool         # a last backup, at the level of the check, before a delete
+    accept_unknown_spool: bool
     volumes: tuple[str, ...]
+
+    @property
+    def level(self) -> str:
+        """What the scheduled check brings a backup to."""
+        return "verified" if self.restore else "readable"
 
 
 def marked_volumes(normalized: dict) -> list[str]:
@@ -36,9 +45,11 @@ def read(normalized: dict) -> Declared | None:
     backups = normalized["spec"].get("backups")
     if backups is None:
         return None
+    verify = backups["verify"]      # of a revision from before step 5 it has only the schedule
     return Declared(backups["schedule"], backups["target"], dict(backups["retention"]),
-                    tuple(backups.get("pre") or ()), backups["verify"]["schedule"],
-                    tuple(marked_volumes(normalized)))
+                    tuple(backups.get("pre") or ()), verify["schedule"],
+                    verify.get("restore", False), verify.get("beforeDelete", True),
+                    verify.get("acceptUnknownSpool", False), tuple(marked_volumes(normalized)))
 
 
 def every_applied() -> dict[str, tuple[Stack, Declared]]:
@@ -53,9 +64,13 @@ def every_applied() -> dict[str, tuple[Stack, Declared]]:
     return {stack.id: (stack, declared) for stack, declared in found if declared}
 
 
-def applied(stack: Stack) -> Declared | None:
-    normalized = db.session.execute(db.select(StackRevision.normalized).filter_by(
+def applied_manifest(stack: Stack) -> dict | None:
+    return db.session.execute(db.select(StackRevision.normalized).filter_by(
         stack_id=stack.id, number=stack.applied_revision)).scalar_one_or_none()
+
+
+def applied(stack: Stack) -> Declared | None:
+    normalized = applied_manifest(stack)
     return read(normalized) if normalized else None
 
 
@@ -78,8 +93,9 @@ def _kept(retention: dict) -> str:
 
 def _summary(declared: Declared) -> str:
     return (f"`{declared.schedule}` to {declared.target}, keeps {_kept(declared.retention)}, "
-            f"reads the newest back `{declared.check_schedule}`, "
-            f"volumes {', '.join(declared.volumes)}")
+            f"{'starts a copy from the newest' if declared.restore else 'reads the newest back'} "
+            f"`{declared.check_schedule}`, volumes {', '.join(declared.volumes)}, "
+            f"{'a' if declared.before_delete else 'no'} last backup before a delete")
 
 
 def command_text(command: dict) -> str:
@@ -91,6 +107,15 @@ def command_text(command: dict) -> str:
 def _commands(declared: Declared) -> list[str]:
     return [f"backups: pre runs in {c['service']}: {command_text(c)} (at most {c['timeout']})"
             for c in declared.pre]
+
+
+def _copy_notes(normalized: dict) -> list[str]:
+    copy = copying.of(normalized, normalized["metadata"]["name"])
+    if copy.problems:
+        return [f"backups.verify.restore: this stack cannot be copied in isolation "
+                f"({'; '.join(copy.problems)}), so its backups are read back and stay at readable"]
+    return [f"backups.verify.restore: the temporary copy is made without: "
+            f"{'; '.join(copy.dropped)}"]
 
 
 def plan(stack: Stack, normalized: dict) -> tuple[list[str], list[str]]:
@@ -108,16 +133,9 @@ def plan(stack: Stack, normalized: dict) -> tuple[list[str], list[str]]:
         problems.append("spec.backups: the recovery key was not downloaded yet, and without it "
                         "the backups could not be read if corral's database were lost. An admin "
                         "downloads it from the backups page")
-    notes = [f"backups: {_summary(new)}", *_commands(new)]
+    notes = [f"backups: {_summary(new)}", *_commands(new),
+             *(_copy_notes(normalized) if new.restore else ())]
     if old is not None and old != new:
         notes.append(f"backups were: {_summary(old)}" + (
             f", pre {len(old.pre)} command(s)" if old.pre != new.pre else ""))
     return problems, notes
-
-
-def delete_notes(stack: Stack) -> list[str]:
-    declared = applied(stack)
-    return [] if declared is None else [
-        f"no last backup is taken before this delete (ADR 0020, step 5): take one by hand "
-        f"first. The backups already on {declared.target} stay there until an admin deletes "
-        f"them"]

@@ -1,5 +1,5 @@
 import { Operation, OperationKind } from '../../core/api-types';
-import { continuedFromStack, moveOnTo, ofBackups } from './follow';
+import { beforeDeletion, chain, continuedFromStack, moveOnTo, ofBackups } from './follow';
 
 const op = (changes: Partial<Operation>) => ({ kind: 'restore-import', status: 'completed', next: 8, ...changes }) as Operation;
 
@@ -30,7 +30,16 @@ describe('following a restore', () => {
 
 describe('where an operation belongs', () => {
   it('is the backups page for what also runs once the stack is gone', () => {
-    const those: OperationKind[] = ['apply', 'delete', 'backup', 'backup-store', 'backup-check', 'backup-prune', 'backup-forget', 'restore-import', 'restore', 'restore-clear'];
-    expect(those.filter((kind) => ofBackups({ kind }))).toEqual(['backup-prune', 'backup-forget']);
+    const those: OperationKind[] = ['apply', 'delete', 'backup', 'backup-store', 'backup-check', 'backup-prune', 'backup-forget', 'backup-verify', 'verify-clear', 'restore-import', 'restore', 'restore-clear'];
+    expect(those.filter((kind) => ofBackups({ kind }))).toEqual(['backup-prune', 'backup-forget', 'verify-clear']);
+  });
+
+  it('is the deletion while its last backup is made, also for the verification in it', () => {
+    const verify = op({ kind: 'backup-verify', deletion: 'p1', verification: 'v1' });
+    expect(beforeDeletion(verify)).toBe(true);
+    expect(chain(verify)).toBe('deletion');
+    expect(beforeDeletion(op({ kind: 'delete', deletion: 'p1' }))).toBe(false);
+    expect(beforeDeletion(op({ kind: 'backup' }))).toBe(false);
+    expect(chain(op({ kind: 'backup-verify', verification: 'v1' }))).toBe('verification');
   });
 });

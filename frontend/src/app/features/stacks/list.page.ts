@@ -68,7 +68,7 @@ import { scheduleStatus } from '../backups/schedule';
                         <span class="flex flex-col items-start gap-1">
                           <corral-status-pill kind="schedule" [status]="scheduleStatus(backups)" />
                           @if (backups.attention; as attention) {
-                            <a [routerLink]="['/stacks', stack.name]" class="max-w-80 text-meta break-words whitespace-normal text-danger hover:underline">{{ firstLine(attention.reason) }}</a>
+                            <a [routerLink]="['/stacks', stack.name]" class="max-w-80 text-meta break-words whitespace-normal hover:underline" [class]="attention.kind === 'copy-left' ? 'text-warning' : 'text-danger'">{{ firstLine(attention.reason) }}</a>
                           }
                         </span>
                       } @else {

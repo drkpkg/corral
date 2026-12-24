@@ -5,22 +5,18 @@ would be built on something that could not be read.
 
 Applying it is two operations (domains/backups/restore.py): the actions of phase `import` run
 while the stack runs, and those of phase `swap` with the services that mount the volumes stopped.
-
-Incus writes an import's whole body to the target member's backups directory before it answers,
-and keeps it until it has extracted it (lab/README.md, "Volume import for a restore"). That
-directory is the member's own disk unless `storage.backups_volume` names a volume, and Incus
-gives the free space of a volume only. So the plan books the largest archive there when it can
-read the room, and otherwise goes on only when it was asked to.
+The room for the archives is domains/backups/spool.py.
 """
 
 from dataclasses import dataclass, field
 
 from domains.backups import swap
 from domains.backups.restore_actions import ACTIONS, KEPT, LEFT
+from domains.backups.spool import amount, spool
 from domains.cluster.sizes import parse_size
 from domains.stacks import names, planner
 from domains.stacks.observe import describe, everything, snapshot
-from infrastructure.incus import IncusError, IncusUnreachable, ScopeError
+from infrastructure.incus import IncusError, IncusUnreachable
 from infrastructure.incus.ownership import (
     BACKUP_KEY,
     REPLACED_KEY,
@@ -33,9 +29,6 @@ SAME, DIFFERS, SET = "same", "differs", "set"
 ONLY_IN_BACKUP, NOT_IN_BACKUP = "only-in-backup", "not-in-backup"
 IMPORT, SWAP = "import", "swap"
 _VOLUME_KEY = "user.corral.volume"
-SPOOL_KEY = "storage.backups_volume"        # a member's own server key: "<pool>/<volume>"
-_SPOOL_PROJECT = "default"                  # where Incus keeps a member's own volumes
-ACCEPT_SPOOL = "accept_unknown_spool"       # the request's field that goes on without the room
 
 
 class NothingLeft(Exception):
@@ -86,13 +79,6 @@ def secret_states(declared: list[str], current: dict, held: dict, same_stack: bo
             state = DIFFERS if same_stack else SET
         states.append({"name": name, "state": state})
     return states
-
-
-def _amount(size: int) -> str:
-    for unit, scale in (("GiB", 2**30), ("MiB", 2**20), ("KiB", 2**10)):
-        if size >= scale:
-            return f"{size / scale:.1f} {unit}"
-    return f"{size} B"
 
 
 def _action(name: str, target: str, summary: str, params: dict, phase: str) -> dict:
@@ -200,50 +186,6 @@ def look(incus, stack_id: str) -> Seen:
         volume["name"] for volume in seen.mine
         if (volume.get("config") or {}).get(RESTORE_KEY) and _importing(incus, volume))
     return seen
-
-
-# -- where Incus spools an import -----------------------------------------------------------------
-
-def _spool_free(incus, member: str, volume: str) -> int | None:
-    """What is left of the quota of the member's backups volume, or None when Incus does not
-    say: no quota, a driver that does not measure use, or a volume it does not find."""
-    pool, _, name = volume.partition("/")
-    try:
-        usage = incus.volume_state(incus.scope(_SPOOL_PROJECT, target=member), pool, "custom",
-                                   name).get("usage") or {}
-    except (IncusError, ScopeError):
-        return None
-    total, used = usage.get("total"), usage.get("used")
-    return total - used if total and used is not None else None
-
-
-def spool(incus, member: str, needed: int, accept: bool) -> tuple[dict, list[str], list[str]]:
-    """(the plan's `spool` section, problems, notes) for an import whose largest archive is
-    `needed` bytes. Room that is known and too small refuses the plan whatever was asked; room
-    that is unknown refuses it unless the request accepted that."""
-    volume = incus.server_config(incus.member_scope(member)).get(SPOOL_KEY) or None
-    free = _spool_free(incus, member, volume) if volume and needed else None
-    section = {"member": member, "volume": volume, "needed": needed, "free": free,
-               "accepted": False}
-    if not needed:
-        return section, [], []
-    written = (f"Incus on {member} writes each archive whole to its backups directory before "
-               f"it extracts it (up to {_amount(needed)} here)")
-    if free is not None:
-        if needed <= free:
-            return section, [], []
-        return section, [f"{written}, and the volume it keeps them on, {volume}, has "
-                         f"{_amount(free)} free"], []
-    unknown = (f"the room left on its volume {volume} could not be read" if volume else
-               f"that is the member's own disk, whose free space Incus does not give "
-               f"(no {SPOOL_KEY} is set)")
-    if not accept:
-        return section, [f"{written}, and {unknown}. A plan is never built on an unknown: ask "
-                         f"again with {ACCEPT_SPOOL} to go on without it"], []
-    section["accepted"] = True
-    return section, [], [f"{written}, and {unknown}. This plan goes on without knowing it: an "
-                         f"import that finds no room fails before any service is stopped, and "
-                         f"a full disk may trouble the member itself."]
 
 
 # -- a restore ------------------------------------------------------------------------------------
@@ -358,7 +300,7 @@ def plan_restore(incus, cluster, stack, revision, asked: Asked,
             f"the backup would set secret(s) {', '.join(to_set)}, and this stack has instances "
             f"made with the current values; changing a secret under running services comes "
             f"with PLAN phase 3")
-    problems += planner.capacity(incus, site, bookings, free)
+    problems += planner.capacity(incus, site.member, bookings, free)
     largest = max((v["bytes"] for v in volumes if not v["imported"]), default=0)
     try:
         spooled, refused, spool_notes = spool(incus, site.member, largest, asked.accept_spool)
@@ -376,7 +318,7 @@ def plan_restore(incus, cluster, stack, revision, asked: Asked,
         actions.append(_action(
             "import-volume", volume["incoming"],
             f"+ volume {volume['to']}: import {volume['from']} from the backup "
-            f"({_amount(volume['bytes'])})",
+            f"({amount(volume['bytes'])})",
             {"index": index, **({"waits": waits} if waits else {})}, IMPORT))
     actions += [{**action, "phase": SWAP} for action in cycle.stops]
     for index, volume in enumerate(volumes):
@@ -411,7 +353,7 @@ def plan_restore(incus, cluster, stack, revision, asked: Asked,
     notes += [f"secret {s['name']} differs from the backup's; the current value stays"
               for s in asked.secrets if s["state"] == DIFFERS]
     # An archive's size bounds its files from above, so this says only that they may not fit.
-    notes += [f"the archive of {v['from']} is {_amount(v['bytes'])}, more than the {v['size']} "
+    notes += [f"the archive of {v['from']} is {amount(v['bytes'])}, more than the {v['size']} "
               f"of volume {v['to']}: if its files do not fit, a pool that enforces the size "
               f"fails the import once Incus has all of it"
               for v in volumes if not v["imported"] and v["bytes"] > parse_size(v["size"])]

@@ -412,18 +412,21 @@
         },
         "verify": {
           "type": "object", "additionalProperties": false,
-          "description": "When the newest backup is read back and compared with what was stored.",
+          "description": "When the newest backup is checked, and how far.",
           "default": {"schedule": "0 5 * * 0"},
           "x-corral-change": "stack",
           "properties": {
             "schedule": {"$ref": "#/$defs/cron", "default": "0 5 * * 0",
                          "x-corral-change": "stack"},
-            "restore": {"type": "boolean",
-                        "description": "Also restore it to a copy of the stack. Not built yet (ADR 0020, step 5).",
+            "restore": {"type": "boolean", "default": false,
+                        "description": "Start an isolated temporary copy of the stack from it, whose ready probes must pass. Otherwise it is read back and compared with what was stored.",
                         "x-corral-change": "stack"},
-            "beforeDelete": {"type": "boolean",
-                             "description": "Take a last backup before the stack is deleted. Not built yet (ADR 0020, step 5).",
-                             "x-corral-change": "stack"}
+            "beforeDelete": {"type": "boolean", "default": true,
+                             "description": "Take a last backup, checked as the scheduled ones are, before the stack is deleted.",
+                             "x-corral-change": "stack"},
+            "acceptUnknownSpool": {"type": "boolean", "default": false,
+                                   "description": "Make the copy although Incus does not say how much room its member has to unpack the backup in.",
+                                   "x-corral-change": "stack"}
           }
         }
       }

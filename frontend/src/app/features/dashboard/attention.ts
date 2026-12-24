@@ -1,4 +1,4 @@
-import { IncusWarning, Stack, WarningsView } from '../../core/api-types';
+import { IncusWarning, LeftCopy, Stack, WarningsView } from '../../core/api-types';
 import { NodeRow } from '../../core/cluster.store';
 import { firstLine } from '../../shared/format';
 
@@ -21,6 +21,8 @@ export interface AttentionItem {
   readonly status: string;
   /** Text from Incus or the backend, shown as sent; '' when there is none. */
   readonly detail: string;
+  /** Where to look at it. null: the row says it all, or has its own actions. */
+  readonly link: readonly string[] | null;
   readonly warning: IncusWarning | null;
 }
 
@@ -34,13 +36,14 @@ const WARNING: Record<string, AttentionLevel> = { high: 'critical', moderate: 'w
 /**
  * What needs someone to look, ordered by severity (docs/design.md, "Dashboard"): nodes that are
  * offline, unread or degraded, stacks whose last operation failed or was not confirmed, stacks
- * whose scheduled backups failed, did not start or could not be read back, and Incus's own
- * warnings.
+ * whose scheduled backups failed, did not start or could not be confirmed, temporary copies that
+ * were not deleted, and Incus's own warnings.
  */
 export function attention(
   nodes: readonly NodeRow[],
   stacks: readonly Stack[],
   warnings: WarningsView | null,
+  copiesLeft: readonly LeftCopy[] = [],
 ): AttentionItem[] {
   const items: AttentionItem[] = [];
   for (const node of nodes) {
@@ -48,31 +51,38 @@ export function attention(
     if (level) {
       items.push({
         id: `node/${node.name}`, level, kind: 'node', name: node.name, status: node.status,
-        detail: node.live?.reason || node.message || '', warning: null,
+        detail: node.live?.reason || node.message || '', link: ['/nodes', node.name], warning: null,
       });
     }
   }
   for (const stack of stacks) {
     const level = STACK[stack.status];
     if (level) {
-      items.push({ id: `stack/${stack.id}`, level, kind: 'stack', name: stack.name, status: stack.status, detail: '', warning: null });
+      items.push({ id: `stack/${stack.id}`, level, kind: 'stack', name: stack.name, status: stack.status, detail: '', link: ['/stacks', stack.name], warning: null });
     }
     const backup = stack.backups?.attention;
     if (backup) {
       items.push({
-        id: `backup/${stack.id}`, level: 'critical', kind: 'backup', name: stack.name, status: backup.kind,
-        detail: firstLine(backup.reason), warning: null,
+        id: `backup/${stack.id}`, level: backup.kind === 'copy-left' ? 'warning' : 'critical', kind: 'backup', name: stack.name, status: backup.kind,
+        detail: firstLine(backup.reason), link: ['/stacks', stack.name], warning: null,
       });
     }
   }
+  for (const copy of copiesLeft) {
+    items.push({
+      id: `copy/${copy.id}`, level: 'warning', kind: 'backup', name: copy.stack, status: 'copy-left', detail: firstLine(copy.error ?? ''),
+      // A stack that was deleted has no page.
+      link: !copy.stack_deleted ? ['/stacks', copy.stack] : copy.operation !== null ? ['/operations', `${copy.operation}`] : null, warning: null,
+    });
+  }
   if (warnings?.status === 'unknown') {
-    items.push({ id: 'warnings', level: 'unknown', kind: 'warnings', name: '', status: 'unknown', detail: warnings.reason ?? '', warning: null });
+    items.push({ id: 'warnings', level: 'unknown', kind: 'warnings', name: '', status: 'unknown', detail: warnings.reason ?? '', link: null, warning: null });
   }
   for (const warning of warnings?.warnings ?? []) {
     items.push({
       id: `warning/${warning.uuid}`,
       level: warning.status === 'acknowledged' ? 'seen' : (WARNING[warning.severity] ?? 'low'),
-      kind: 'warning', name: warning.type, status: warning.severity, detail: warning.message, warning,
+      kind: 'warning', name: warning.type, status: warning.severity, detail: warning.message, link: null, warning,
     });
   }
   return items.sort(

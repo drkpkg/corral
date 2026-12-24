@@ -19,15 +19,16 @@ import { t } from '../../core/i18n';
 import { formatDuration, formatWhen } from '../../shared/format';
 import { principal } from '../../shared/principal';
 import { CORRAL_UI } from '../../shared/ui';
-import { continuedFromStack, moveOnTo, ofBackups } from './follow';
+import { beforeDeletion, chain, continuedFromStack, moveOnTo, ofBackups } from './follow';
 
 const OPEN = new Set(['pending', 'running']);
 const POLL_MS = 1500;
 
 /**
  * An operation and its steps, followed until it settles. Until live progress over Socket.IO
- * (PLAN 5.1), it asks every 1.5 s, as the CLI does. A restore is two operations: when the one it
- * followed completes, the page goes on to the next (ADR 0020).
+ * (PLAN 5.1), it asks every 1.5 s, as the CLI does. A restore, a verification and a delete with a
+ * last backup are several: when the one it followed completes, the page goes on to the next
+ * (ADR 0020).
  */
 @Component({
   selector: 'corral-operation',
@@ -40,9 +41,9 @@ const POLL_MS = 1500;
         <corral-status-pill kind="operation" [status]="op.status" />
         @if (ofBackups(op)) {
           <a corralButton="ghost" routerLink="/backups">{{ t().operations.goToBackups }}</a>
-        } @else if (op.stack && op.status !== 'completed') {
+        } @else if (op.stack && (op.status !== 'completed' || op.stopped)) {
           <a corralButton="ghost" [routerLink]="['/stacks', op.stack]">{{ t().operations.goToStack }}</a>
-        } @else if (op.stack && op.kind !== 'delete') {
+        } @else if (op.stack && op.kind !== 'delete' && !op.deletion) {
           <a corralButton [routerLink]="['/stacks', op.stack]">{{ t().operations.goToStack }}</a>
         }
       </corral-page-header>
@@ -51,6 +52,10 @@ const POLL_MS = 1500;
         {{ t().operations.madeBy(principal(op.created_by)) }} · {{ when(op.created_at) }}
         @if (op.finished_at) { · {{ t().operations.finished(when(op.finished_at)) }} }
       </p>
+
+      @if (open() && beforeDeletion(op)) {
+        <corral-alert tone="info" class="mb-4">{{ t().operations.lastBackupOf(op.stack ?? '') }}</corral-alert>
+      }
 
       <section class="flex flex-col gap-2 rounded-panel border border-line bg-surface p-5" [attr.aria-label]="t().operations.progress">
         <span class="text-small text-ink-soft">{{ progressLabel() }}</span>
@@ -94,14 +99,23 @@ const POLL_MS = 1500;
           <span class="min-w-0 break-words whitespace-pre-wrap">{{ op.error }}</span>
         </corral-alert>
       }
-      @if (op.status === 'unknown') {
+      @if (op.stopped; as stop) {
+        <corral-alert class="mb-4" [tone]="stop.status === 'failed' ? 'danger' : 'warning'" [heading]="t().operations.nothingDeleted">
+          <span class="min-w-0 break-words whitespace-pre-wrap">{{ stop.error }}</span>
+        </corral-alert>
+      }
+      @if (stopped(op) && beforeDeletion(op)) {
+        <p class="mb-4 text-small text-ink-soft">{{ t().operations.nothingDeleted }}</p>
+      } @else if (stopped(op) && op.kind === 'verify-clear') {
+        <p class="mb-4 text-small text-ink-soft">{{ t().operations.copyNotCleared }}</p>
+      } @else if (op.status === 'unknown') {
         <p class="mb-4 text-small text-ink-soft">{{ unknownText(op) }}</p>
       } @else if (op.status === 'failed' && continuedFromStack(op)) {
         <p class="mb-4 text-small text-ink-soft">{{ t().operations.restoreNotFinished }}</p>
       }
       @if (op.next != null) {
         <corral-alert tone="info" class="mb-4">
-          <span>{{ t().operations.nextOperation(op.next) }}</span>
+          <span>{{ t().operations.nextOperation[chain(op)](op.next) }}</span>
           <a corralButton size="sm" class="ml-auto" [routerLink]="['/operations', op.next]">{{ t().operations.goToNext(op.next) }}</a>
         </corral-alert>
       }
@@ -127,6 +141,8 @@ export class OperationPage {
   protected readonly auth = inject(AuthService);
   protected readonly continuedFromStack = continuedFromStack;
   protected readonly ofBackups = ofBackups;
+  protected readonly beforeDeletion = beforeDeletion;
+  protected readonly chain = chain;
   protected readonly principal = principal;
 
   readonly id = input.required<string>();
@@ -220,6 +236,10 @@ export class OperationPage {
     } finally {
       this.busy.set(false);
     }
+  }
+
+  protected stopped(operation: Operation): boolean {
+    return operation.status === 'failed' || operation.status === 'unknown';
   }
 
   protected unknownText(operation: Operation): string {

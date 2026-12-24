@@ -123,6 +123,8 @@ export interface InstanceNode extends Box {
   readonly group: string;
   readonly stack: string | null;
   readonly service: string | null;
+  /** A temporary copy of its stack, made to verify a backup (ADR 0020). */
+  readonly copy: boolean;
   readonly cpu: number | null;
   readonly memory: number | null;
   readonly memoryUnlimited: boolean;
@@ -176,6 +178,8 @@ export function truncate(text: string, chars: number): string {
 
 const byName = <T extends { name: string }>(a: T, b: T) => a.name.localeCompare(b.name);
 const keyOf = (i: { project: string; name: string }) => `${i.project}/${i.name}`;
+/** The stack it is drawn in: a temporary copy's is the one it copies. */
+const drawnIn = (i: InventoryInstance) => i.copy_of?.id ?? i.stack;
 
 export function layoutMap(input: MapInput): MapLayout {
   const { filter } = input;
@@ -258,7 +262,7 @@ export function layoutMap(input: MapInput): MapLayout {
     });
 
     // The groups of this column: each stack with an instance here or living here, then the rest.
-    const stackIds = new Set(mine.map((i) => i.stack).filter((s): s is string => !!s));
+    const stackIds = new Set(mine.map(drawnIn).filter((s): s is string => !!s));
     for (const stack of shownStacks) {
       if (stack.member === memberName) {
         stackIds.add(stack.id);
@@ -273,10 +277,15 @@ export function layoutMap(input: MapInput): MapLayout {
         return Number(b.role === 'ingress') - Number(a.role === 'ingress') || a.name.localeCompare(b.name);
       });
     // An instance whose stack corral does not list (deleted, or another corral's) is unmanaged here.
-    const orphans = mine.filter((i) => !i.stack || !stacksById.has(i.stack));
+    const orphans = mine.filter((i) => !stacksById.has(drawnIn(i) ?? ''));
     const sections: { stack: Stack | null; members: InventoryInstance[] }[] = ordered
       .filter((s): s is Stack => s !== null)
-      .map((stack) => ({ stack, members: mine.filter((i) => i.stack === stack.id).sort(byName) }));
+      .map((stack) => ({
+        stack,
+        members: mine
+          .filter((i) => drawnIn(i) === stack.id)
+          .sort((a, b) => Number(!!a.copy_of) - Number(!!b.copy_of) || byName(a, b)),
+      }));
     if (orphans.length) {
       sections.push({ stack: null, members: orphans.sort(byName) });
     }
@@ -289,11 +298,12 @@ export function layoutMap(input: MapInput): MapLayout {
       for (const instance of section.members) {
         const id = keyOf(instance);
         const presentation = present('instance', instance.status);
-        const displaced = !!section.stack?.member && section.stack.member !== instance.member;
+        const displaced = !instance.copy_of && !!section.stack?.member && section.stack.member !== instance.member;
         const service = serviceOf.get(id)?.service ?? null;
         const usage = input.usage?.[id];
         const addresses = usage?.addresses ?? [];
         const meta = [
+          instance.copy_of ? t().common.temporaryCopy : null,
           service && service !== instance.name ? service : null,
           addresses.find((a) => !a.includes(':')) ?? addresses[0] ?? null,
           addresses.length ? null : instance.networks?.join(', ') || null,
@@ -305,7 +315,7 @@ export function layoutMap(input: MapInput): MapLayout {
           tone: presentation.tone, shape: presentation.shape, status: presentation.label,
           unknown: presentation.tone === 'unknown', displaced,
           networks: instance.networks ?? [],
-          member: memberName, group: groupId, stack: section.stack?.name ?? null, service,
+          member: memberName, group: groupId, stack: section.stack?.name ?? null, service, copy: !!instance.copy_of,
           cpu: usage?.cpu ?? null, memory: usage?.memory ?? null, memoryUnlimited: !!usage?.unlimited, addresses,
           x: x + 2 * GROUP_INSET, y: nodeY, w: COLUMN_WIDTH - 4 * GROUP_INSET, h: NODE_HEIGHT,
         };
@@ -331,7 +341,7 @@ export function layoutMap(input: MapInput): MapLayout {
         member: memberName,
         nodes: section.members.map(keyOf),
         drift: !!stack && stack.applied_revision != null && stack.applied_revision !== stack.latest_revision,
-        displaced: !!stack?.member && stack.member !== memberName,
+        displaced: !!stack?.member && stack.member !== memberName && !section.members.every((i) => !!i.copy_of),
         x: x + GROUP_INSET, y: groupY, w: COLUMN_WIDTH - 2 * GROUP_INSET, h: height,
       });
       y = groupY + height + GROUP_GAP;

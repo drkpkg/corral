@@ -5,11 +5,12 @@ and volumes. Read live from Incus on every call; nothing here is cached or store
 Anything that could not be read is `unknown` with a reason, never zero or empty (ADR 0005).
 """
 
+from collections.abc import Callable
+
 from domains.cluster.capacity import pool_capacity
 from domains.cluster.quorum import quorum
 from infrastructure.incus import IncusError, IncusUnreachable
-
-STACK_KEY = "user.corral.stack"
+from infrastructure.incus.ownership import COPY_KEY, STACK_KEY
 
 
 def unknown(error: Exception) -> dict:
@@ -43,9 +44,15 @@ def _networks_of(instance: dict) -> list[str]:
                    if d.get("type") == "nic" and (d.get("network") or d.get("parent"))})
 
 
-def inventory(incus) -> dict:
+def _copied(config: dict) -> str | None:
+    return (config or {}).get(COPY_KEY)
+
+
+def inventory(incus, stack_names: Callable[[set[str]], dict[str, str]] = lambda ids: {}) -> dict:
     """Every instance and custom volume in every project, and the managed networks. Those
-    without `user.corral.stack` are unmanaged (ADR 0012): shown, counted, never written."""
+    without `user.corral.stack` are unmanaged (ADR 0012): shown, counted, never written.
+    `copy_of` is the stack that a temporary copy was made from (ADR 0020): its own `stack` is no
+    stack's. `stack_names` gives the names of some stacks by their ids."""
     try:
         everything = incus.all_projects()
         instances = incus.list_instances(everything)
@@ -60,6 +67,12 @@ def inventory(incus) -> dict:
     except (IncusError, IncusUnreachable) as error:
         return {"status": "unknown", "reason": str(error), "instances": None, "volumes": None,
                 "networks": None}
+    copied = {_copied(obj.get("config")) for obj in (*instances, *volumes)} - {None}
+    named = stack_names(copied) if copied else {}
+
+    def copy_of(obj: dict) -> dict | None:
+        original = _copied(obj.get("config"))
+        return original and {"id": original, "name": named.get(original)}
     return {
         "status": "ok",
         "networks": [{"name": n.get("name"), "type": n.get("type"), "managed": True,
@@ -71,6 +84,7 @@ def inventory(incus) -> dict:
             "limits": {k: v for k, v in (i.get("config") or {}).items()
                        if k.startswith("limits.")},
             "stack": _owner(i.get("config")), "managed": _owner(i.get("config")) is not None,
+            "copy_of": copy_of(i),
             "networks": _networks_of(i),
         } for i in instances],
         "volumes": [{
@@ -78,6 +92,7 @@ def inventory(incus) -> dict:
             "member": v.get("location"), "size": (v.get("config") or {}).get("size"),
             "used_by": v.get("used_by") or [],
             "stack": _owner(v.get("config")), "managed": _owner(v.get("config")) is not None,
+            "copy_of": copy_of(v),
         } for v in volumes],
     }
 

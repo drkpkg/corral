@@ -47,6 +47,25 @@ describe('what needs attention', () => {
     expect(items[1].detail).toBe('not-started here');
   });
 
+  it('ranks a temporary copy left behind under a backup that could not be verified', () => {
+    const backedUp = (name: string, kind: BackupAttentionKind) =>
+      ({ ...stack(name, 'active'), backups: { attention: { kind, reason: kind } } }) as Stack;
+    const items = attention([], [backedUp('a', 'copy-left'), backedUp('b', 'unverified')], null);
+    expect(items.map((item) => `${item.level} ${item.status}`)).toEqual(['critical unverified', 'warning copy-left']);
+  });
+
+  it('lists the copies left by stacks that are gone, and links to what there is to see', () => {
+    const copy = (stack: string, deleted: boolean) => ({
+      id: `c-${stack}`, backup: null, member: 'gb', status: 'left' as const, since: '', error: 'gb is offline\nmore', operation: 31,
+      stack, stack_deleted: deleted,
+    });
+    const items = attention([], [], null, [copy('shop', true), copy('mail', false)]);
+    expect(items.map((item) => [item.level, item.id, item.status, item.detail, item.link])).toEqual([
+      ['warning', 'copy/c-mail', 'copy-left', 'gb is offline', ['/stacks', 'mail']],
+      ['warning', 'copy/c-shop', 'copy-left', 'gb is offline', ['/operations', '31']],
+    ]);
+  });
+
   it('lists the warnings themselves as unknown when Incus could not be asked', () => {
     const items = attention([], [], { status: 'unknown', reason: 'Incus could not be reached', warnings: [] });
     expect(items).toMatchObject([{ kind: 'warnings', level: 'unknown', detail: 'Incus could not be reached' }]);

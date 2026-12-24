@@ -7,18 +7,18 @@ import pytest
 from rq import Queue
 from sqlalchemy import event
 
-from domains.backups import clock
+from domains.backups import clock, due
 from domains.backups.models import RecoveryKey, ScheduledRun
 from domains.operations import runner
 from domains.operations.models import Operation
 from domains.stacks.models import Stack
 from infrastructure.database import db
 from infrastructure.queue import INLINE, LONG, OPERATIONS, connection
-from tests.domains.backups.conftest import DATA, MARKED, NIGHTLY, URL
+from shared import cron
+from tests.domains.backups.conftest import DATA, MARKED, MONDAY, NIGHTLY, URL
 from tests.domains.stacks.conftest import ADMIN, OPERATOR, VIEWER
 
 pytestmark = [pytest.mark.postgres, pytest.mark.usefixtures("nightly")]
-MONDAY = datetime(2027, 3, 1, 12, tzinfo=UTC)
 DUE = datetime(2027, 3, 2, 3, tzinfo=UTC)
 DAY, TURN = timedelta(days=1), timedelta(seconds=clock.TURN)
 SUNDAY = datetime(2027, 3, 7, tzinfo=UTC)
@@ -35,6 +35,15 @@ def taken(api):
     """(when it was due, status) of each backup, newest first."""
     return [(b["scheduled_for"], b["status"])
             for b in api.get(URL, headers=VIEWER).get_json()["backups"]]
+
+
+@pytest.fixture
+def forget_runs(stacks_app):
+    def forget_runs():
+        with stacks_app.app_context():
+            db.session.execute(db.delete(ScheduledRun))
+            db.session.commit()
+    return forget_runs
 
 
 @pytest.fixture
@@ -79,6 +88,17 @@ def test_a_host_clock_that_was_ahead_leaves_nothing_behind(api, turn, runs, stac
     _downloaded(stacks_app, MONDAY)
     turn(DUE)
     assert taken(api) == [(DUE.isoformat(), "stored")]
+
+
+def test_a_copy_that_cannot_be_looked_at_does_not_stop_the_schedule(api, turn, runs, monkeypatch,
+                                                                    logged):
+    def breaks(now, principal):
+        raise RuntimeError("a bug")
+    monkeypatch.setattr(clock.verify, "clear_left", breaks)
+    turn(MONDAY)
+    turn(DUE + TURN)
+    assert runs()[0] == ("completed", DUE) and len(taken(api)) == 1
+    assert "a temporary copy that was left could not be looked at" in logged.text
 
 
 def test_a_row_that_another_clock_holds_is_left_to_it(turn, runs, stacks_app, logged):
@@ -429,6 +449,8 @@ def test_a_stack_that_changed_since_the_turn_began_starts_nothing(api, turn, run
             apply(plan()["id"])
             return found
         patched.setattr(clock, "_wanted", before)
+        # The clock has the run's row by then, and an apply leaves that one alone.
+        patched.setattr(due, "record", lambda *_: None)
         turn(DUE)
     assert taken(api) == []
     assert runs("backup", "reason") == [("Nothing is scheduled: The stack changed.",)]
@@ -436,8 +458,40 @@ def test_a_stack_that_changed_since_the_turn_began_starts_nothing(api, turn, run
     assert runs() == []
 
 
+# -- the rows an apply writes itself ---------------------------------------------------------------
+
+def test_a_schedule_is_in_force_from_the_apply(api, turn, runs):
+    """The worker that keeps the clock stopped before any turn, over the due time (lab,
+    2026-12-23)."""
+    assert runs() == [("waiting", DUE)]
+    assert runs("check") == [("waiting", SUNDAY + timedelta(hours=5))]
+    turn(DUE + 5 * TURN)
+    assert taken(api) == [(DUE.isoformat(), "stored")]
+
+
+def test_an_apply_moves_and_drops_the_rows_of_its_schedule(runs, put, plan, apply):
+    put(NIGHTLY.replace("0 3 * * *", "0 13 * * *"))
+    apply(plan()["id"])
+    assert runs() == [("waiting", datetime(2027, 3, 1, 13, tzinfo=UTC))]
+    put(MARKED)
+    apply(plan()["id"])
+    assert runs() == [] and runs("check") == []
+
+
+def test_an_apply_ends_well_when_its_schedule_cannot_be_written(runs, put, plan, apply, monkeypatch,
+                                                                turn, api):
+    put(NIGHTLY.replace("0 3 * * *", "0 13 * * *"))
+    with monkeypatch.context() as patched:
+        patched.setattr(cron, "next_after", lambda *_: 1 / 0)
+        operation = apply(plan()["id"])
+    assert operation["status"] == "completed"
+    assert api.get("/api/v1/stacks/shop", headers=VIEWER).get_json()["applied_revision"] == 2
+    assert runs() == [("waiting", DUE)]         # as it was; the clock's next turn moves it
+    turn(MONDAY)
+    assert runs() == [("waiting", datetime(2027, 3, 1, 13, tzinfo=UTC))]
+
+
 def test_a_check_with_no_backup_yet_says_so(api, turn, runs, memory):
-    turn(SUNDAY - TURN)
     memory.down = True
     turn(SUNDAY + timedelta(hours=9))
     turn(SUNDAY + timedelta(hours=9) + TURN)
@@ -446,7 +500,7 @@ def test_a_check_with_no_backup_yet_says_so(api, turn, runs, memory):
 
 
 def test_the_runs_of_a_kind_are_not_kept_for_ever(turn, runs, monkeypatch):
-    monkeypatch.setattr(clock, "_REMEMBERED", 2)
+    monkeypatch.setattr(due, "_REMEMBERED", 2)
     turn(MONDAY)
     for day in range(4):
         turn(DUE + day * DAY)
@@ -454,18 +508,19 @@ def test_the_runs_of_a_kind_are_not_kept_for_ever(turn, runs, monkeypatch):
     assert [status for status, _ in runs()] == ["completed", "completed", "waiting"]
 
 
-def test_a_stack_whose_row_fails_does_not_stop_the_others(api, turn, runs, put, plan, apply,
-                                                          monkeypatch, logged):
+def test_a_stack_whose_row_fails_does_not_stop_the_others(turn, runs, put, plan, apply,
+                                                          monkeypatch, logged, forget_runs):
     put(NIGHTLY.replace("name: shop", "name: other").replace("0 3 * * *", "0 2 * * *"),
         name="other")
     apply(plan("other")["id"])
-    whole = clock.cron.next_after
+    forget_runs()
+    whole = cron.next_after
 
     def broken(expression, moment, zone):
         if expression == "0 2 * * *":
             raise ValueError("broken")
         return whole(expression, moment, zone)
-    monkeypatch.setattr(clock.cron, "next_after", broken)
+    monkeypatch.setattr(cron, "next_after", broken)
     turn(MONDAY)
     assert runs() == [("waiting", DUE)] and "could not be set" in logged.text
 

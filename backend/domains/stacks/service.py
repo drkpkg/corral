@@ -4,17 +4,20 @@ the stack when its operation ends. The API and the CLI both come through here.
 """
 
 import json
+import logging
 import secrets as random
 import string
+from collections.abc import Callable
 from datetime import UTC, datetime
 
+from domains.backups import due, isolation
 from domains.cluster.connection import incus_for, registered_cluster
 from domains.operations import dispatcher, runner
 from domains.operations.models import Operation, OperationStep
 from domains.stacks import manifest as manifests
 from domains.stacks import names, planner
 from domains.stacks.actions import ACTIONS
-from domains.stacks.models import Plan, Stack, StackRevision, StackSecret
+from domains.stacks.models import Plan, Stack, StackDeletion, StackRevision, StackSecret
 from infrastructure.database import db
 from shared.encryption import decrypt, encrypt
 from shared.problem_details import ProblemDetailError
@@ -24,6 +27,9 @@ ALPHABETS = {
     "hex": "0123456789abcdef",
     "base64url": string.ascii_letters + string.digits + "-_",
 }
+
+
+log = logging.getLogger(__name__)
 
 
 def _now():
@@ -44,6 +50,12 @@ def get_stack(name: str, *, lock: bool = False) -> Stack:
     if stack is None:
         raise ProblemDetailError(404, "No such stack", f"No stack named {name!r}.")
     return stack
+
+
+def names_of(ids) -> dict[str, str]:
+    """id -> name, deleted stacks included."""
+    return dict(db.session.execute(
+        db.select(Stack.id, Stack.name).filter(Stack.id.in_(list(ids)))).tuples().all())
 
 
 def revision_of(stack: Stack, number: int | None = None) -> StackRevision:
@@ -97,7 +109,9 @@ def _create_secrets(stack: Stack, normalized: dict) -> None:
             db.session.add(StackSecret(stack_id=stack.id, name=name, source="provided"))
 
 
-RESERVED_PREFIX = "ingress-"     # the members' ingress stacks (ADR 0007)
+RESERVED = {"ingress-": "are the members' ingress stacks; corral makes them (ADR 0007)",
+            **{prefix: "are the temporary copies that backups are verified in (ADR 0020)"
+               for prefix in isolation.RESERVED_PREFIXES}}
 
 
 def store_revision(name: str, text: str, message: str | None, principal: str,
@@ -107,9 +121,10 @@ def store_revision(name: str, text: str, message: str | None, principal: str,
     normalized, problems = validate(text)
     if problems:
         _refuse(problems)
-    if name.startswith(RESERVED_PREFIX) and role is None:
-        _refuse([{"path": "metadata.name", "message": f"names starting with {RESERVED_PREFIX} "
-                  f"are the members' ingress stacks; corral makes them (ADR 0007)"}])
+    reserved = next((prefix for prefix in RESERVED if name.startswith(prefix)), None)
+    if reserved and role is None:
+        _refuse([{"path": "metadata.name",
+                  "message": f"names starting with {reserved} {RESERVED[reserved]}"}])
     if normalized["metadata"]["name"] != name:
         _refuse([{"path": "metadata.name", "message": f"the manifest names "
                   f"{normalized['metadata']['name']!r}, not {name!r}"}])
@@ -212,28 +227,25 @@ def replace_secret_values(stack_id: str, values: dict, set_by: str) -> list[str]
 
 # -- plans --------------------------------------------------------------------------------------
 
-def _compute(incus, cluster, stack: Stack, kind: str, revision_number: int | None):
-    if kind == "delete":
-        return planner.plan_delete(incus, stack)
+def _compute(incus, cluster, stack: Stack, revision_number: int | None):
     revision = revision_of(stack, revision_number)
     secrets_set = {s.name for s in secret_rows(stack) if s.value_encrypted}
     return planner.plan_apply(incus, cluster, stack, revision, secrets_set)
 
 
-def make_plan(stack_name: str, kind: str, principal: str, revision: int | None = None) -> Plan:
-    if kind not in ("apply", "delete"):
-        raise ProblemDetailError(422, "Unknown plan kind", "A plan is 'apply' or 'delete'.")
+def make_plan(stack_name: str, principal: str, revision: int | None = None) -> Plan:
+    """The plan of an apply. A delete's is domains/stacks/deletion.py."""
     stack = get_stack(stack_name)
-    if kind == "apply" and not stack.latest_revision:
+    if not stack.latest_revision:
         raise ProblemDetailError(409, "No revision", "Store a manifest first.")
     cluster = registered_cluster()
     with incus_for(cluster) as incus:
         try:
-            result = _compute(incus, cluster, stack, kind, revision)
+            result = _compute(incus, cluster, stack, revision)
         except planner.PlanRefused as error:
             raise ProblemDetailError(409, "Plan refused", f"{len(error.problems)} problem(s)",
                                      problems=error.problems) from None
-    plan = Plan(stack_id=stack.id, kind=kind, member=result.member, document=result.document,
+    plan = Plan(stack_id=stack.id, kind="apply", member=result.member, document=result.document,
                 hash=result.hash, created_by=principal,
                 revision=result.document.get("revision"))
     db.session.add(plan)
@@ -241,7 +253,8 @@ def make_plan(stack_name: str, kind: str, principal: str, revision: int | None =
     return plan
 
 
-def apply_plan(plan_id: str, principal: str) -> Operation:
+def ready_plan(plan_id: str) -> tuple[Plan, Stack]:
+    """The plan and its stack, which is locked from here on."""
     plan = db.session.get(Plan, plan_id)
     if plan is None:
         raise ProblemDetailError(404, "No such plan", f"No plan {plan_id}.")
@@ -252,12 +265,15 @@ def apply_plan(plan_id: str, principal: str) -> Operation:
     if stack.status == "deleted":
         raise ProblemDetailError(409, "Stack deleted", f"{stack.name} was deleted.")
     runner.refuse_if_open(stack)
-    if plan.kind == "delete":
-        runner.refuse_if_open(stack, holds_stack=False)     # a backup is being sent or read
+    return plan, stack
+
+
+def compute_again(plan: Plan, compute: Callable) -> planner.PlanResult:
+    """What the plan would be now. Refused unless it is the same plan (ADR 0005)."""
     cluster = registered_cluster()
     with incus_for(cluster) as incus:
         try:
-            again = _compute(incus, cluster, stack, plan.kind, plan.revision)
+            again = compute(incus, cluster)
         except planner.PlanRefused as error:
             plan.status = "stale"
             db.session.commit()
@@ -270,14 +286,20 @@ def apply_plan(plan_id: str, principal: str) -> Operation:
         raise ProblemDetailError(409, "Plan is stale",
                                  "The revision, the secrets or what Incus holds changed since "
                                  "this plan was made. Plan again and read it (ADR 0005).")
+    return again
+
+
+def apply_plan(plan_id: str, principal: str) -> Operation:
+    plan, stack = ready_plan(plan_id)
+    compute_again(plan, lambda incus, cluster: _compute(incus, cluster, stack, plan.revision))
     operation = Operation(stack_id=stack.id, plan_id=plan.id, kind=plan.kind,
                           created_by=principal)
     db.session.add(operation)
     db.session.flush()
     runner.add_steps(operation, plan.document["actions"])
-    if plan.kind == "apply" and not stack.member:
+    if not stack.member:
         stack.member = plan.member          # picked once, at create time (ADR 0008)
-    stack.status = "applying" if plan.kind == "apply" else "deleting"
+    stack.status = "applying"
     plan.status = "applied"
     db.session.commit()
     operation_id = operation.id
@@ -288,19 +310,24 @@ def apply_plan(plan_id: str, principal: str) -> Operation:
 
 # -- running and settling -----------------------------------------------------------------------
 
+def _record_schedule(stack: Stack) -> None:
+    """The clock writes these rows too, on its next turn. Written here, a schedule survives a
+    worker that stops before that turn (lab, 2026-12-23)."""
+    try:
+        with db.session.begin_nested():
+            due.record(stack, _now())
+    except Exception:   # noqa: BLE001 - the apply is done, and the clock tries again
+        log.exception("the schedule of stack %s was not written", stack.id)
+
+
 def settle(operation: Operation) -> None:
     """The stack's status follows its operation, on success and on failure (ADR 0005, rule 6)."""
     stack = db.session.get(Stack, operation.stack_id)
     plan = db.session.get(Plan, operation.plan_id)
     if operation.status == "completed":
-        if operation.kind == "apply":
-            stack.status = "active"
-            stack.applied_revision = plan.revision
-        else:
-            stack.status = "deleted"        # the name is free again (ADR 0005, rule 8)
-            stack.deleted_at = _now()
-            for row in secret_rows(stack):
-                db.session.delete(row)
+        stack.status = "active"
+        stack.applied_revision = plan.revision
+        _record_schedule(stack)
     else:
         stack.status = operation.status     # failed | unknown
 
@@ -310,6 +337,10 @@ def run_operation(operation_id: int) -> str:
     operation = db.session.get(Operation, operation_id)
     if operation is None:
         return "missing"
+    # A delete from before ADR 0020 step 5: settled here, it would leave the stack `active`.
+    elsewhere = runner.run_elsewhere(operation, f"{__name__}:run_operation")
+    if elsewhere is not None:
+        return elsewhere
     with runner.held(operation_id) as ours:
         if not ours:
             return "locked"
@@ -341,17 +372,41 @@ def describe_stack(stack: Stack, *, full: bool = False) -> dict:
                                  "set": s.value_encrypted is not None, "set_by": s.set_by,
                                  "set_at": s.set_at.isoformat() if s.set_at else None}
                                 for s in secret_rows(stack)]
-        # What changed the stack last: an applied plan, or a part of a restore. Not a backup.
+        # What changed the stack last: an applied plan, or a part of a restore or of a deletion.
+        # Not a backup.
         last = db.session.execute(db.select(Operation).filter(
             Operation.stack_id == stack.id,
-            db.or_(Operation.plan_id.is_not(None), Operation.restore_id.is_not(None)))
+            db.or_(Operation.plan_id.is_not(None), Operation.restore_id.is_not(None),
+                   Operation.deletion_id.is_not(None)))
                                   .order_by(Operation.id.desc()).limit(1)).scalar_one_or_none()
         described["last_operation"] = describe_operation(last) if last else None
+        described["deletion"] = _last_deletion(stack)
         described["routes"] = (_declared_routes(stack, revision_of(stack).normalized)
                                if stack.latest_revision else [])
     else:
         described["services"] = applied_services(stack)
     return described
+
+
+def _last_deletion(stack: Stack) -> dict | None:
+    """The last delete plan that was applied, and how it goes. None once an apply or the swap of
+    a restore came after it: the stack is what that one made of it."""
+    deletion = db.session.execute(db.select(StackDeletion).filter_by(stack_id=stack.id).order_by(
+        StackDeletion.created_at.desc()).limit(1)).scalar_one_or_none()
+    if deletion is None:
+        return None
+    # One is open at a time, and it is always the last.
+    operation = db.session.execute(db.select(db.func.max(Operation.id)).filter_by(
+        deletion_id=deletion.id)).scalar()
+    if db.session.execute(db.select(Operation.id).filter(
+            Operation.stack_id == stack.id, Operation.id > operation,
+            Operation.kind.in_(("apply", "restore"))).limit(1)).first() is not None:
+        return None
+    return {"plan": deletion.id, "status": deletion.status, "asked": deletion.asked,
+            "backup": deletion.backup_id, "destroying": deletion.destroying,
+            "operation": operation, "error": deletion.error,
+            "created_at": deletion.created_at.isoformat(),
+            "finished_at": deletion.finished_at.isoformat() if deletion.finished_at else None}
 
 
 def _declared_routes(stack: Stack, manifest: dict) -> list[dict]:
@@ -413,7 +468,34 @@ def describe_revision(revision: StackRevision, *, manifest: bool = False) -> dic
 def describe_plan(plan: Plan) -> dict:
     return {"id": plan.id, "kind": plan.kind, "status": plan.status, "hash": plan.hash,
             "member": plan.member, "revision": plan.revision, "created_by": plan.created_by,
-            "created_at": plan.created_at.isoformat(), **plan.document}
+            "created_at": plan.created_at.isoformat(), "last_backup": None, **plan.document}
+
+
+def _next(operation: Operation) -> int | None:
+    """The operation to follow after this one (ADR 0020): the next of its deletion or restore,
+    or the removal of the copy it made. It is opened as this one ends."""
+    if operation.deletion_id is not None:
+        same = Operation.deletion_id == operation.deletion_id
+    elif operation.restore_id is not None:
+        same = Operation.restore_id == operation.restore_id
+    elif operation.kind == "backup-verify":
+        same = Operation.verification_id == operation.verification_id
+    else:
+        return None
+    return db.session.execute(db.select(db.func.min(Operation.id)).filter(
+        same, Operation.id > operation.id)).scalar()
+
+
+def _stopped(operation: Operation) -> dict | None:
+    """How its deletion ended when this operation, the last one of it, did complete: what had to
+    follow could not be opened."""
+    if operation.deletion_id is None or operation.status != "completed":
+        return None
+    deletion = db.session.get(StackDeletion, operation.deletion_id)
+    last = db.session.execute(db.select(db.func.max(Operation.id)).filter_by(
+        deletion_id=deletion.id)).scalar()
+    return {"status": deletion.status, "error": deletion.error} \
+        if last == operation.id and deletion.status in ("failed", "unknown") else None
 
 
 def describe_operation(operation: Operation, *, steps: bool = False) -> dict:
@@ -426,11 +508,9 @@ def describe_operation(operation: Operation, *, steps: bool = False) -> dict:
                  if operation.finished_at else None}
     stack = db.session.get(Stack, operation.stack_id)
     described["stack"] = stack.name if stack else None
-    # A restore is two operations, one after the other (ADR 0020): `next` is the one to follow.
-    described["restore"], described["next"] = operation.restore_id, None
-    if operation.restore_id is not None:
-        described["next"] = db.session.execute(db.select(db.func.min(Operation.id)).filter(
-            Operation.restore_id == operation.restore_id, Operation.id > operation.id)).scalar()
+    described["restore"], described["deletion"] = operation.restore_id, operation.deletion_id
+    described["verification"], described["next"] = operation.verification_id, _next(operation)
+    described["stopped"] = _stopped(operation)
     if steps:
         described["steps"] = [{
             "position": s.position, "action": s.action, "target": s.target,

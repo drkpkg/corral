@@ -18,7 +18,7 @@ interface Filter {
  * DataTable · instancias (docs/design.md): search, filter chips, sortable columns, figures
  * right-aligned and tabular, the selected row lit (blue-50 and a 3 px bar, aria-selected), and
  * 10 rows a page. A row the monitor cannot speak for shows a dash, never a 0. With `removable`,
- * unmanaged rows can be checked and every row has a delete button; what deleting means (the
+ * unmanaged rows can be checked and every row but a temporary copy's has a delete button; what deleting means (the
  * instance, or a plan to delete its stack) is the page's to say.
  */
 @Component({
@@ -93,7 +93,9 @@ interface Filter {
                    class="font-mono font-medium text-ink hover:text-accent hover:underline" (click)="$event.stopPropagation()">
                   {{ row.inventory.name }}
                 </a>
-                @if (row.inventory.managed) {
+                @if (row.inventory.copy_of; as original) {
+                  <span class="ml-2 text-meta text-muted">{{ t().common.copyOf }} <a [routerLink]="['/stacks', original.name]" class="font-mono text-accent hover:underline" (click)="$event.stopPropagation()">{{ original.name }}</a></span>
+                } @else if (row.inventory.managed) {
                   <span class="ml-2 rounded-control bg-accent-soft px-1.5 py-0.5 text-meta text-accent-strong">{{ t().common.stack }}</span>
                 }
               </td>
@@ -112,7 +114,7 @@ interface Filter {
               </td>
               @if (removable()) {
                 <td corralTd class="text-right">
-                  @if (row.inventory.managed || removable() === 'all') {
+                  @if (!row.inventory.copy_of && (row.inventory.managed || removable() === 'all')) {
                     <button corralButton="ghost" size="icon" type="button"
                             [corralTooltip]="row.inventory.managed ? t().instances.table.deleteWithStack(row.inventory.name) : t().instances.table.delete(row.inventory.name)" (click)="$event.stopPropagation(); remove.emit(row)">
                       <corral-icon name="trash" />

@@ -10,9 +10,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 
+from domains.backups.models import LEVELS
 from domains.backups.port import Snapshot
 
-LEVELS = ("stored", "readable", "verified")
 DESCRIPTION_TAG = "description"
 
 _BUCKETS = {

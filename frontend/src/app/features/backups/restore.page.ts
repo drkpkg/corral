@@ -23,6 +23,7 @@ import {
   tooSmall,
   unknownSpool,
 } from './restore-map';
+import { SpoolNoticeComponent } from './spool-notice.component';
 
 /**
  * Where a backup is restored and which of the stack's volumes each of its volumes replaces
@@ -31,7 +32,7 @@ import {
  */
 @Component({
   selector: 'corral-restore',
-  imports: [FormsModule, RouterLink, ...CORRAL_UI],
+  imports: [FormsModule, RouterLink, SpoolNoticeComponent, ...CORRAL_UI],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <corral-page-header [heading]="t().backups.restore.title" [eyebrow]="eyebrow()">
@@ -138,14 +139,8 @@ import {
           }
 
           @if (spool(); as s) {
-            <corral-alert tone="warning" [heading]="t().backups.restore.spoolHeading">
-              <span>{{ spoolText(s) }}</span>
-              <span class="basis-full">{{ t().backups.restore.spoolRisk }}</span>
-              <label class="flex basis-full items-center gap-2 text-ink">
-                <input type="checkbox" name="accept-spool" [ngModel]="accept()" (ngModelChange)="accept.set($event)" />
-                {{ t().backups.restore.acceptSpool }}
-              </label>
-            </corral-alert>
+            <corral-spool-notice [spool]="s" [risk]="t().backups.restore.spoolRisk"
+                                 [acceptLabel]="t().backups.restore.acceptSpool" [(accepted)]="accept" />
           }
 
           @if (auth.can('operator')) {
@@ -283,12 +278,6 @@ export class RestorePage implements OnInit {
       default:
         return '';
     }
-  }
-
-  protected spoolText(spool: RestoreSpool): string {
-    const words = t().backups.restore;
-    const needed = formatBytes(spool.needed);
-    return spool.volume ? words.spoolOnVolume(spool.member, spool.volume, needed) : words.spoolOnDisk(spool.member, needed);
   }
 
   protected bytes(value: number | null): string {

@@ -6,6 +6,7 @@ Stacks from the command line (PLAN 2.5): the git-friendly path to the same manif
     corral plan shop.yaml -m "why"     # stores the revision, then prints the plan and its id
     corral apply <plan id>             # applies exactly that plan, and follows its steps
     corral plan --delete shop          # what deleting the stack would destroy
+    corral plan --delete shop --last-backup none   # without the last backup its manifest asks for
     corral secret set shop smtp-password   # the value comes from stdin or a prompt, never argv
     corral operation 7 --resume        # after a worker died mid-operation (steps converge)
 
@@ -65,6 +66,10 @@ def run(args, action) -> int:
                 print(f"  {problem.get('path')}: {problem.get('message')}", file=sys.stderr)
             else:
                 print(f"  {problem}", file=sys.stderr)
+        offers = (body.get("last_backup") or {}).get("offers")
+        if offers:
+            print(f"  it could be planned now with --last-backup {' or '.join(offers)}",
+                  file=sys.stderr)
         return 1
     except httpx.HTTPError as error:
         print(f"corral: could not reach {args.url}: {type(error).__name__}", file=sys.stderr)
@@ -92,6 +97,20 @@ def _only_notes(plan: dict) -> bool:
                 and plan.get("revision") != plan.get("from_revision"))
 
 
+def _last_backup(last: dict) -> str:
+    """What becomes of the data of a stack that is to be deleted, in a line."""
+    if last["state"] == "take":
+        commands = f", after {last['pre']} pre command(s)" if last.get("pre") else ""
+        return (f"{', '.join(last['volumes'])} to {last['target']}{commands}, {last['asked']} "
+                f"before anything is destroyed")
+    if last["state"] == "reuse":
+        return (f"{last['backup']} on {last['target']}, taken by a delete that was cut; no new "
+                f"one is taken")
+    if last["state"] == "skipped":
+        return f"none, because {'this plan' if last['by'] == 'plan' else 'the manifest'} says so"
+    return "none, the applied revision declares no backups"
+
+
 def print_plan(plan: dict) -> None:
     revision = plan.get("revision")
     origin = plan.get("from_revision")
@@ -103,6 +122,8 @@ def print_plan(plan: dict) -> None:
         head = f"stack {plan['stack']} · revision {origin} → {revision}"
     print(f"{head} · member {plan.get('member') or '-'} · plan {plan['id']}")
     print()
+    if plan.get("last_backup"):
+        print(f"  last backup: {_last_backup(plan['last_backup'])}")
     if _only_notes(plan):
         print("  nothing changes in Incus; the notes say what this revision changes")
     elif not plan["actions"]:
@@ -137,6 +158,10 @@ def cmd_validate(args) -> int:
 
 def cmd_plan(args) -> int:
     def action(client):
+        asked = {} if args.last_backup is None else {"last_backup": args.last_backup}
+        if asked and not args.delete:
+            print("corral: --last-backup goes with --delete NAME", file=sys.stderr)
+            return 1
         if args.delete:
             name, kind = args.delete, "delete"
         else:
@@ -150,7 +175,7 @@ def cmd_plan(args) -> int:
                           {"manifest": text, "message": args.message})
             number = stored["revision"]["number"]
             print(f"revision {number} {'stored' if stored['created'] else 'unchanged'}")
-        plan = call(client, "POST", f"/api/v1/stacks/{name}/plans", {"kind": kind})
+        plan = call(client, "POST", f"/api/v1/stacks/{name}/plans", {"kind": kind, **asked})
         if args.json:
             print(json.dumps(plan, indent=2))
             return 0
@@ -184,6 +209,28 @@ def follow(client, operation: dict, interval: float, out=None) -> dict:
         operation = call(client, "GET", f"/api/v1/operations/{operation['id']}")
 
 
+def follow_all(client, operation: dict, interval: float) -> dict:
+    """Follow it, and then each one that comes after it, such as the parts of a delete with its
+    last backup. Returns how the first ended that did not complete, or the last."""
+    decides = None
+    while True:
+        operation = follow(client, operation, interval)
+        print(f"operation {operation['id']}: {operation['status']}")
+        # It completed, and the delete it is a part of could not go on after it.
+        stopped = operation.get("stopped")
+        if stopped:
+            print("the delete stopped here; nothing of the stack was destroyed", file=sys.stderr)
+        ended = stopped or operation
+        if ended.get("error"):
+            print(f"  {ended['error']}", file=sys.stderr)
+        if decides is None and ended["status"] != "completed":
+            decides = ended
+        if operation.get("next") is None:
+            return decides or operation
+        operation = call(client, "GET", f"/api/v1/operations/{operation['next']}")
+        print(f"operation {operation['id']} ({operation['kind']})")
+
+
 def _exit_for(operation: dict) -> int:
     return {"completed": 0, "failed": 1, "unknown": 2}.get(operation["status"], 2)
 
@@ -194,11 +241,7 @@ def cmd_apply(args) -> int:
         print(f"operation {operation['id']} on stack {operation['stack']}")
         if args.no_wait:
             return 0
-        operation = follow(client, operation, args.interval)
-        print(f"operation {operation['id']}: {operation['status']}")
-        if operation.get("error"):
-            print(f"  {operation['error']}", file=sys.stderr)
-        return _exit_for(operation)
+        return _exit_for(follow_all(client, operation, args.interval))
     return run(args, action)
 
 
@@ -210,9 +253,7 @@ def cmd_operation(args) -> int:
         else:
             operation = call(client, "GET", f"/api/v1/operations/{args.id}")
         if args.wait or args.resume:
-            operation = follow(client, operation, args.interval)
-            print(f"operation {operation['id']}: {operation['status']}")
-            return _exit_for(operation)
+            return _exit_for(follow_all(client, operation, args.interval))
         print(json.dumps(operation, indent=2))
         return 0
     return run(args, action)
@@ -291,6 +332,8 @@ def add_commands(commands, cluster_views) -> None:
     plan.add_argument("file", nargs="?", help="the manifest (- for stdin)")
     plan.add_argument("-m", "--message", help="why this revision")
     plan.add_argument("--delete", metavar="STACK", help="plan deleting a stack instead")
+    plan.add_argument("--last-backup", choices=("readable", "stored", "none"),
+                      help="with --delete: ask less of the last backup than the manifest does")
     plan.add_argument("--json", action="store_true", help="print the plan as JSON")
     plan.set_defaults(func=cmd_plan)
 

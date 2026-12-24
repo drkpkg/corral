@@ -5,6 +5,7 @@ import {
   Cluster,
   InventoryInstance,
   InventoryView,
+  LeftCopy,
   MembersView,
   MonitorInstance,
   MonitorMember,
@@ -73,6 +74,8 @@ export class ClusterStore {
   readonly members = signal<MembersView | null>(null);
   readonly inventory = signal<InventoryView | null>(null);
   readonly stacks = signal<Stack[]>([]);
+  /** Temporary copies that no stack of the list can tell of. */
+  readonly copiesLeft = signal<LeftCopy[]>([]);
   readonly warnings = signal<WarningsView | null>(null);
   readonly loadedAt = signal<number | null>(null);
   readonly error = signal('');
@@ -133,6 +136,7 @@ export class ClusterStore {
       this.members.set(members);
       this.inventory.set(inventory);
       this.stacks.set(stacks.stacks);
+      this.copiesLeft.set(stacks.copies_left);
       this.loadedAt.set(Date.now());
       this.error.set('');
     } catch (error) {

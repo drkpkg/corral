@@ -255,7 +255,7 @@ function glyph(shape: Shape, tone: Tone, x: number, y: number): Glyph {
 
               @for (n of map.nodes; track n.id) {
                 <g role="button" tabindex="0" class="corral-map-item cursor-pointer transition-opacity"
-                   [attr.aria-label]="t().map.instance(n.name, n.status, n.displaced)" [attr.aria-pressed]="isSelected(n.id)"
+                   [attr.aria-label]="t().map.instance(n.name, n.status, n.displaced, n.copy)" [attr.aria-pressed]="isSelected(n.id)"
                    [class.opacity-30]="dimmed(n.id)"
                    (mouseenter)="hovered.set(n.id)" (mouseleave)="hovered.set(null)"
                    (click)="select(n.id, $event)" (dblclick)="openNode(n)" (keydown.enter)="select(n.id)">
@@ -311,7 +311,11 @@ function glyph(shape: Shape, tone: Tone, x: number, y: number): Glyph {
                     <div class="flex flex-wrap items-center gap-2">
                       <corral-status-pill kind="instance" [status]="statusOf(n)" />
                       <corral-badge>{{ n.kind === 'VM' ? t().common.virtualMachine : t().common.container }}</corral-badge>
+                      @if (n.copy) { <corral-badge>{{ t().common.temporaryCopy }}</corral-badge> }
                     </div>
+                    @if (n.copy) {
+                      <corral-alert tone="info">{{ t().map.copyNote }}</corral-alert>
+                    }
                     @if (n.displaced) {
                       <corral-alert tone="warning">{{ t().map.displacedNote }}</corral-alert>
                     }

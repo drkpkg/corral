@@ -4,11 +4,18 @@ member's ingress, never from corral's host, whose bridge may hold another instan
 address. A check that never passed is planned again.
 """
 
+import socket
+import threading
+from contextlib import contextmanager
+from types import SimpleNamespace
+
 import pytest
 
 from domains.cluster.models import Cluster
+from domains.stacks import vantage
 from infrastructure import probes
 from infrastructure.database import db
+from infrastructure.incus import IncusError, Outcome
 from tests.domains.stacks.conftest import ADMIN
 
 pytestmark = pytest.mark.postgres
@@ -138,3 +145,166 @@ def test_a_route_whose_check_failed_is_checked_again(ingress, put, plan, apply, 
 def test_only_a_local_address_is_this_host():
     assert is_local("127.0.0.1")
     assert not is_local("192.0.2.10")        # TEST-NET-1, never assigned
+
+
+# -- every place a probe runs from says the same of the same service ------------------------------
+
+class FromHost:
+    """A real server on this host."""
+
+    def __init__(self, monkeypatch):
+        self.server = None
+
+    def where(self, does):
+        listener = socket.create_server(("127.0.0.1", 0))
+        address = listener.getsockname()
+        if does == "refuses":
+            listener.close()
+            return vantage.CorralHost(), *address
+        self.server = listener
+
+        def serve():
+            try:
+                while True:
+                    connection, _ = listener.accept()
+                    with connection:
+                        connection.recv(4096)
+                        if isinstance(does, bytes):
+                            connection.sendall(does)
+            except OSError:
+                pass
+        threading.Thread(target=serve, daemon=True).start()
+        return vantage.CorralHost(), *address
+
+    def close(self):
+        if self.server:
+            self.server.close()
+
+
+class FromIngress:
+    """BusyBox's answers (lab)."""
+
+    def __init__(self, monkeypatch):
+        pass
+
+    def where(self, does):
+        said = {"refuses": (1, "can't connect to remote host (10.42.0.5): Connection refused"),
+                b"": (1, "wget: error getting response")}.get(does)
+        if said is None:
+            line = does.splitlines()[0].decode()
+            said = (0 if " 200 " in line else 1, f"  {line}\n")
+        ctx = context(Incus(exec_says=said))
+        return vantage.of(ctx({"project": "default", "member": "node02", "name": CADDY,
+                               "ingress_stack": "s"})), "10.42.0.5", 80
+
+    def close(self):
+        pass
+
+
+class ThroughIncus:
+    def __init__(self, monkeypatch):
+        pass
+
+    def where(self, does):
+        ctx = context(Incus(port=does))
+        return vantage.of(ctx(vantage.PORT_FORWARD)), "10.42.0.5", 80
+
+    def close(self):
+        pass
+
+
+class Incus:
+    """What a vantage asks of the client."""
+
+    def __init__(self, exec_says=None, port=None, status="Running"):
+        self.exec_says, self.port, self.status, self.owners = exec_says, port, status, []
+
+    def scope(self, project, target=None):
+        return (project, target)
+
+    def exec(self, scope, owner, name, command):
+        # `nc -z` says that it connected with its exit code alone.
+        code, said = self.exec_says
+        return (0 if command[0] == "nc" and "refused" not in said else code), said
+
+    def exec_log(self, scope, log, limit=None):
+        return log
+
+    def find_instance(self, scope, name):
+        return SimpleNamespace(data={"status": self.status})
+
+    @contextmanager
+    def port_forward(self, scope, owner, name, address, port):
+        self.owners.append(owner)
+        if self.port == "refuses":
+            raise IncusError(500, f"dial tcp {address}:{port}: connect: connection refused",
+                             "POST", "p")
+        if isinstance(self.port, Exception):
+            raise self.port
+        said = [self.port, b""]
+        yield SimpleNamespace(send=lambda data, timeout: None,
+                              receive=lambda limit, timeout: said.pop(0))
+
+
+def context(incus):
+    def wait(operation, timeout=None):
+        code, said = operation
+        return SimpleNamespace(outcome=Outcome.SUCCESS, error="",
+                               metadata={"return": code, "output": {"2": said}})
+
+    def of(via):
+        return SimpleNamespace(
+            incus=incus, wait=wait, remaining=lambda: 30.0,
+            extras={"stack": "copy", "revision": 1, "copy_of": "original"},
+            step=SimpleNamespace(params={"project": "default", "member": "node02", "name": "box",
+                                         "via": via}))
+    return of
+
+
+OK = b"HTTP/1.1 200 OK\r\nServer: x\r\n\r\n"
+
+
+@pytest.mark.parametrize("does, tcp, http", [
+    (OK, probes.PASS, probes.PASS),
+    (b"HTTP/1.1 404 Not Found\r\n\r\n", probes.PASS, probes.FAIL),
+    (b"HTTP/1.1 302 Found\r\nLocation: /\r\n\r\n", probes.PASS, probes.FAIL),
+    (b"", probes.PASS, probes.FAIL),
+    ("refuses", probes.FAIL, probes.FAIL)])
+@pytest.mark.parametrize("place", [FromHost, FromIngress, ThroughIncus])
+def test_every_place_says_the_same_of_the_same_service(monkeypatch, place, does, tcp, http):
+    here = place(monkeypatch)
+    try:
+        view, address, port = here.where(does)
+        assert view.tcp(address, port)[0] == tcp
+        assert view.http(address, port, "/up", 200)[0] == http
+    finally:
+        here.close()
+
+
+@pytest.mark.parametrize("incus", [
+    Incus(port="refuses", status="Stopped"),
+    Incus(port=IncusError(500, "Instance is not running", "POST", "p")),
+    Incus(port=IncusError(500, "connect: no route to host", "POST", "p")),
+    Incus(port=IncusError(404, "Instance not found", "POST", "p"))])
+def test_a_port_incus_could_not_open_says_nothing_of_the_service(incus):
+    view = vantage.of(context(incus)(vantage.PORT_FORWARD))
+    assert view.tcp("10.42.0.5", 80)[0] == view.http("10.42.0.5", 80, "/", 200)[0] == probes.UNKNOWN
+    assert not incus.owners or incus.owners[0].copy_of == "original"
+
+
+@pytest.mark.parametrize("error", [TimeoutError(), ConnectionError("ReadError")])
+def test_a_port_that_takes_the_question_and_never_answers_fails(error):
+    view = vantage.of(context(Incus(port=error))(vantage.PORT_FORWARD))
+    assert view.http("10.42.0.5", 80, "/", 200)[0] == probes.FAIL
+
+
+def test_a_vms_address_is_found_by_its_card_and_not_by_its_name(put, plan, apply, sim,
+                                                               monkeypatch):
+    """The guest of a VM calls `eth0` as it likes (`enp5s0` in the lab)."""
+    asked = []
+    monkeypatch.setattr(probes, "tcp", lambda address, port, *a: (
+        asked.append(address), (probes.PASS, "open"))[1])
+    sim.nic_names["site-web"] = "enp5s0"
+    assert put(SITE % TCP, name="site").status_code == 201
+    assert apply(plan("site")["id"])["status"] == "completed"
+    assert asked and asked[0].startswith("10.")

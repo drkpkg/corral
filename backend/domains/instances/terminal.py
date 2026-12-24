@@ -89,6 +89,9 @@ def serve(ws, project: str, name: str, principal: str, cols, rows) -> None:
     width, height = _size(cols, 100, 500), _size(rows, 30, 200)
     with service._incus() as incus:
         target = service._target(incus, project, name)
+        if target.copy_refusal:
+            ws.close(reason=4409, message="a temporary copy has no terminal")
+            return
         if target.data.get("status") != "Running":
             ws.close(reason=4409, message="the instance is not running")
             return

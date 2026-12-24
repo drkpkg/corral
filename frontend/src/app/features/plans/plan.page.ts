@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 
@@ -9,6 +9,8 @@ import { AuthService } from '../../core/auth.service';
 import { t } from '../../core/i18n';
 import { formatBytes, formatWhen } from '../../shared/format';
 import { CORRAL_UI } from '../../shared/ui';
+import { lessThanAsked } from './last-backup';
+import { LastBackupComponent } from './last-backup.component';
 import { losses } from './losses';
 import { isRestoreKind } from './restore-plan';
 import { RestorePlanComponent } from './restore-plan.component';
@@ -18,12 +20,13 @@ import { RestorePlanComponent } from './restore-plan.component';
  * recomputes it and refuses if anything it was made from has changed. A restore's plan, and the
  * plan that deletes what a restore kept, have their own body (restore-plan.component.ts).
  *
- * A delete plan also lists what is gone afterwards and asks for the stack's name, as deleting
- * one unmanaged instance does (docs/design.md, "Confirmation").
+ * A delete plan first says whether a last backup is taken and to what level, then lists what is
+ * gone afterwards and asks for the stack's name, as deleting one unmanaged instance does
+ * (docs/design.md, "Confirmation").
  */
 @Component({
   selector: 'corral-plan',
-  imports: [FormsModule, RouterLink, RestorePlanComponent, ...CORRAL_UI],
+  imports: [FormsModule, RouterLink, LastBackupComponent, RestorePlanComponent, ...CORRAL_UI],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (plan(); as head) {
@@ -48,6 +51,9 @@ import { RestorePlanComponent } from './restore-plan.component';
           <corral-alert tone="warning" class="mt-4">{{ staleText() }}</corral-alert>
         }
       } @else if (stackPlan(); as p) {
+        @if (p.kind === 'delete' && (p.last_backup || p.status === 'ready')) {
+          <corral-last-backup class="mb-4" [plan]="p" />
+        }
         <corral-card [heading]="t().plans.actions" [padded]="false" class="mb-4">
           @if (p.actions.length === 0) {
             <p class="px-5 py-4 text-small text-ink-soft">{{ noActions() }}</p>
@@ -105,6 +111,9 @@ import { RestorePlanComponent } from './restore-plan.component';
 
         @if (p.status === 'ready' && auth.can('operator')) {
           @if (p.kind === 'delete') {
+            @if (noLastBackup()) {
+              <corral-alert tone="warning" class="mb-4">{{ noLastBackup() }}</corral-alert>
+            }
             <form ngNativeValidate class="flex flex-wrap items-start gap-3" (ngSubmit)="apply()">
               <corral-field [label]="t().common.typeToConfirm(p.stack)" controlId="confirm-stack">
                 <input corralControl id="confirm-stack" name="confirm" class="w-64 font-mono" autocomplete="off" [(ngModel)]="typed" />
@@ -153,6 +162,18 @@ export class PlanPage {
   /** The stack's name, typed to apply a delete plan. */
   protected typed = '';
   protected readonly lost = computed(() => losses(this.stackPlan()?.actions ?? []));
+  /** What the last backup lacks, said again beside the field that confirms the delete. */
+  protected readonly noLastBackup = computed(() => {
+    const last = this.stackPlan()?.last_backup;
+    const words = t().plans.last;
+    if (!last) {
+      return words.unknown;
+    }
+    if (last.manifest !== 'none' && last.asked !== 'verified' && lessThanAsked(last)) {
+      return `${words.asks[last.manifest]} ${words.skips[last.asked]}`;
+    }
+    return last.state === 'skipped' || last.state === 'none' ? words.noBackup : '';
+  });
 
   protected readonly heading = computed(() => {
     const plan = this.plan();
@@ -207,11 +228,29 @@ export class PlanPage {
       .join(', '),
   );
 
-  ngOnInit(): void {
-    this.api
-      .getPlan(this.id())
-      .then((plan) => this.plan.set(plan))
-      .catch((error) => this.error.set(apiErrorMessage(error, t().plans.readFailed)));
+  constructor() {
+    // Another last backup is another plan, and the route keeps this page when it goes to it.
+    effect(() => {
+      const id = this.id();
+      untracked(() => void this.load(id));
+    });
+  }
+
+  private async load(id: string): Promise<void> {
+    this.plan.set(null);
+    this.error.set('');
+    this.problems.set([]);
+    this.typed = '';
+    try {
+      const plan = await this.api.getPlan(id);
+      if (id === this.id()) {
+        this.plan.set(plan);
+      }
+    } catch (error) {
+      if (id === this.id()) {
+        this.error.set(apiErrorMessage(error, t().plans.readFailed));
+      }
+    }
   }
 
   protected async apply(): Promise<void> {

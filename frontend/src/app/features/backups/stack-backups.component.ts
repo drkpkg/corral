@@ -7,6 +7,7 @@ import { BackupTarget } from '../../core/api-types';
 import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { t } from '../../core/i18n';
+import { firstLine, formatAbsolute } from '../../shared/format';
 import { CORRAL_UI, ToastService } from '../../shared/ui';
 import { BackupListComponent } from './backup-list.component';
 import { BackupScheduleComponent } from './backup-schedule.component';
@@ -19,8 +20,19 @@ import { commandLine } from './schedule';
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
+    @if (copy(); as c) {
+      <corral-alert class="mb-4" [tone]="c.status === 'left' ? 'warning' : 'info'">
+        <span>{{ c.status === 'left' ? t().backups.copy.left(c.member, absolute(c.since)) : t().backups.copy[c.status](c.member) }}</span>
+        @if (c.error) {
+          <span class="min-w-0 break-words">{{ firstLine(c.error) }}</span>
+        }
+        @if (c.operation !== null) {
+          <a [routerLink]="['/operations', c.operation]" class="underline">{{ t().backups.schedule.seeOperation(c.operation) }}</a>
+        }
+      </corral-alert>
+    }
     @if (schedule(); as declared) {
-      <corral-backup-schedule class="mb-4" [schedule]="declared" [runs]="runs()" />
+      <corral-backup-schedule class="mb-4" [schedule]="declared" [runs]="runs()" [copy]="copy()" />
     }
     <corral-backup-list [stack]="stack()" [heading]="t().backups.title" (settled)="changed.emit()">
       @if (canStart()) {
@@ -80,6 +92,8 @@ export class StackBackupsComponent implements OnInit {
   private readonly auth = inject(AuthService);
   protected readonly t = t;
   protected readonly commandLine = commandLine;
+  protected readonly firstLine = firstLine;
+  protected readonly absolute = formatAbsolute;
 
   readonly stack = input.required<string>();
   /** A backup started or finished: the stack's last operation is another now. */
@@ -96,6 +110,7 @@ export class StackBackupsComponent implements OnInit {
   private readonly volumes = computed(() => this.list()?.volumes());
   protected readonly schedule = computed(() => this.list()?.schedule());
   protected readonly runs = computed(() => this.list()?.runs() ?? []);
+  protected readonly copy = computed(() => this.list()?.copy() ?? null);
   protected readonly volumeNames = computed(() => this.volumes()?.join(', ') ?? '');
   protected readonly noVolumes = computed(() => this.volumes()?.length === 0);
   private readonly ready = computed(() => this.auth.can('operator') && !!this.volumes()?.length);

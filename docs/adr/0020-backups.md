@@ -212,12 +212,8 @@ lists FTP among its backends.
 2. The engine and backup by hand, up to `readable`. Built on 2026-12-23 ("As built: step 2").
 3. Restore into the same stack and into another. Built on 2026-12-23 ("As built: step 3").
 4. Schedule, `pre` and retention. Built on 2026-12-23 ("As built: step 4").
-5. Verification by restore, then the backup before a delete.
-
-A manifest with `backups` is accepted since step 4. `verify.restore` and `verify.beforeDelete` are
-refused until step 5.
-
-To measure before step 5: an ACL that isolates the copy while its probes still work.
+5. Verification by restore, then the backup before a delete. Built on 2026-12-23 ("As built:
+   step 5").
 
 ## As built: step 2
 
@@ -371,9 +367,9 @@ The schedule:
 - What needs somebody to act (a target that was deleted, a volume that is missing, a recovery key
   that was not downloaded) is `refused`, and is tried again every minute. A run that is still waiting
   when its next due time comes is `missed`, with its last reason.
-- After downtime a run moves to its last due time. The runs in between leave no row. A schedule
-  counts from the first turn after its apply: if the worker stops before that turn, the times that
-  pass meanwhile are not made up.
+- After downtime a run moves to its last due time. The runs in between leave no row. The apply of
+  a schedule writes its rows itself (since step 5), so a worker that stops before its next turn
+  loses none of its times.
 - Each turn first puts back in the queue any open `long` operation that no worker holds and that is
   not queued. A killed worker can leave one, and nothing would start while it stays open.
 - The time zone is read from `/etc/localtime` on each turn, because a process keeps the zone it
@@ -415,8 +411,7 @@ Retention:
 - It is the last step of a backup whose target is the one the manifest names. The backups on a former
   target stay until an admin deletes them.
 - A backup taken by hand is neither counted nor deleted. The newest backup of all is kept, and so is
-  the newest of the highest level reached. No backup is `verified` before step 5, so today that is the
-  newest `readable` one.
+  the newest of the highest level reached: `verified` where one is, `readable` otherwise.
 - A day, a week (from Monday) or a month belongs to the time a backup was due, in the host's zone.
 - A backup becomes `deleting`, its snapshots are forgotten, and then its record is deleted. A cut or
   an error leaves it `deleting`, with the reason, and the next retention or prune goes on with it.
@@ -456,3 +451,138 @@ made from, and a later plan compares the two manifests.
 
 Covered by tests and not tried in the lab: a target that goes down during a check, a missing
 repository, and a change of the host's clock.
+
+## As built: step 5
+
+The measurements are in `lab/README.md`, "Isolating a temporary copy of a stack" and "Verification in
+an isolated copy".
+
+Three things go beyond the decision above: `verify.acceptUnknownSpool` in the manifest, a second
+canary for a copy with several services, and a check of the member's free memory.
+
+The copy (`domains/backups/copying.py`):
+
+- It is made from the manifest of the backup's revision, with the backup's secrets, on the stack's
+  own member. Its name is `corral-verify-<first 8 of its id>`, and no stack may use that prefix or
+  `corral-canary-`. Inside it, `${stack.name}` is still the original's.
+- What it keeps is a list, in `docs/manifest.md`. A key that is not on the list refuses the copy, so
+  a field added to the schema later cannot open a way out by being forgotten here.
+- Its objects have `user.corral.stack=<the copy's id>` and `user.corral.copy=<the stack's id>` (ADR
+  0009). A plan, a delete or a restore of the original does not see them. The inventory shows them
+  with `copy_of`, and every direct write to one answers 409.
+- A stack has one copy at a time. A partial unique index holds that as well as the check.
+- A volume of the backup that no service with a ready probe mounts refuses the copy: nothing would
+  say whether its data works.
+- It books the disk and memory of the whole stack a second time, on the same member. A room, memory
+  or spool that is too small, or unknown, refuses it before anything is made. The spool is the place
+  where the member keeps an archive while it imports it, and only an unknown one can be accepted. The
+  room is looked at again when the operation starts, because it may have waited in its queue, and the
+  memory once more before the first instance.
+- All its instances, and the canaries, are ephemeral: Incus deletes one when it stops.
+  `cluster.evacuate=stop` alone was not enough, because restoring an evacuated member starts what the
+  evacuation stopped. Nothing of a copy can start without a new question to the canary.
+
+Isolation (`domains/backups/isolation.py`):
+
+- The network is a managed bridge, `corral-verify`, without NAT or IPv6, whose resolver forwards
+  nothing. An ACL of the same name drops what goes to the bridge's own address and allows only its
+  subnet. The network and every instance's NIC both name the ACL: the network's rules come back when
+  `incusd` restarts, and a NIC's only when its instance starts.
+- The network and the ACL carry `user.corral.role=isolation` and stay between copies. Each
+  verification writes them again, reads them back and refuses on any difference. It also refuses
+  when an instance that is not the copy's uses the network.
+- Incus shows a network's rules as they were written even when the firewall has none, so reading
+  them back proves nothing. A canary does: a small instance on the same network that tries to reach
+  the member's Incus, the bridge's address, the stacks' resolver and an outside name. A refused
+  connection counts as reached. It first has to resolve its own gateway, or its silence means
+  nothing.
+- The canary also tries an instance of the original, when one runs on that member. A member whose own
+  firewall is silent would otherwise look like an isolated network.
+- The canary is asked before each service starts and once more after the last probe. When it reached
+  something, or its answer is not understood, the services that already run are stopped at once, which
+  deletes them, and the copy ends as `failed` or `unknown`. A second canary stands for another service of the
+  copy, and has to be reachable: on a host with `br_netfilter` and Docker's FORWARD drop it is not,
+  and the services could not reach each other either.
+- An instance is read back before it starts. A device, a key or a profile that it was not made with
+  stops it.
+- `tcp` and `http` probes go through Incus's `port-forward`, which connects from inside the
+  instance. corral checks first that the address is the instance's own, because Incus 7.5.1 does
+  not. Nothing outside the network reaches the copy's address.
+- The network is read on the member that the copy runs on. In a cluster each member has its own state
+  of it.
+
+The operations:
+
+- `backup-verify` makes the copy and probes it. `verify-clear` removes it. The second is opened in
+  the transaction that ends the first, whatever that end is. Both run on `long`. Neither holds the
+  stack, except a `backup-verify` that is part of a delete.
+- `verify-clear` waits for every Incus operation on the copy that is recorded or still running, and
+  deletes nothing under one. It does not wait for commands: a probe that hangs ends with its instance.
+  When the copy's member has left the cluster there is nothing to wait for or to delete.
+- `verify-clear` goes to the front of the `long` queue. Two stacks can be due at once and the network
+  holds one copy, so a verification first lets the removals that are open end. While any stack's copy
+  is left, no other verification starts.
+- When a removal does not end well the clock opens another every 10 minutes. After an hour the stack
+  asks for attention. `GET /stacks` and `GET /backups` give the copies of stacks that are deleted or
+  declare no backups any more in `copies_left`, and the panel shows them on the dashboard and in
+  Copias.
+- An error from Incus while a probe runs is `unknown`. The probe failed only when the service
+  answered no, or when its instance is gone.
+- The backup's secrets are read before the first step, so that they are hidden in every error. They
+  may differ from the ones the stack has now.
+- A scheduled check of a stack with `verify.restore` starts the newest backup. When no copy can be
+  made, it reads the backup back instead and the backup says why it is no more than `readable`.
+
+What each end does to the backup's level:
+
+| End | Level | `verify_error` |
+|---|---|---|
+| Every probe passed and the canary was still silent | `verified` | cleared |
+| The data read from the target is damaged | `stored` | cleared; `check_error` says it |
+| A ready probe failed, on a member that is online | `readable` | set |
+| Any other end, with every volume imported | at least `readable`; `verified` stays | set |
+| Any other end | as it was | set |
+
+A plain check that passes leaves a `verified` backup `verified`. An archive that corral cannot
+rewrite, such as one with a tar feature it does not know, says nothing about the backup, and is not
+counted as damage.
+
+Deleting (`domains/stacks/deletion.py`):
+
+- The delete of a stack with `backups` is a chain: `backup`, `backup-store`, `backup-check` or
+  `backup-verify`, and `delete`. Each is opened in the transaction that completes the one before,
+  and all of them hold the stack, whose status is `deleting`. An apply, a restore, another backup, a
+  check or a prune is refused meanwhile.
+- The first step of `delete` looks for every snapshot of the backup on its target. Nothing is
+  stopped or destroyed before that. Any end before it leaves the stack with the status it had.
+- A plan asks for less than the manifest with `last_backup`: `readable`, `stored` or `none`. It
+  cannot ask for more. A plan that is refused because of the last backup lists the lower levels
+  that could be had at that moment.
+- When a delete is cut after it began to destroy, the next plan uses the backup that it took, if a
+  volume is missing and no instance of the stack is left. Otherwise it takes a new one, as it does
+  after an apply or a restore: a service that still runs may have written since.
+- A stack whose first apply with `backups` did not complete has services and data but no applied
+  revision that says how to back them up. Its delete is refused, and only `none` is offered.
+- `GET /operations/<id>` has `stopped` on the last operation of a delete that ended before it
+  destroyed anything. The CLI ends with that status, even though the operation itself completed.
+- A delete plan made before this version is stale.
+- A copy that is still being removed does not hold the delete, since it shares nothing with the
+  stack.
+
+Limits:
+
+- A copy with a GPU, a USB or disk device, a NIC of its own, `raw.*` keys or a privileged container
+  is refused. So is one in a project with `features.networks=true`, other than `default`.
+- The canary shows what a container on that bridge reaches at that moment. Rules that are lost
+  between two of its questions leave the copy open until the next one. An escape from the container
+  is not covered.
+- `verified` means no more than what the ready probes check. A database that starts with rows
+  missing passes `pg_isready`.
+
+- A copy whose instance disappears while it is probed counts as a failed probe, whether the service
+  crashed or somebody evacuated the member. The backup goes down to `readable` until the next
+  verification.
+
+Not measured: Incus 7.5.1 running (its source was read), a member that joins while the bridge
+exists, a member that reboots or leaves the cluster with a copy on it, a real Docker host, and OVN
+networks.

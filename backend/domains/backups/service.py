@@ -13,6 +13,7 @@ from flask import current_app
 
 from domains.backups import (
     actions,
+    copies,
     declared,
     pre,
     room,
@@ -21,7 +22,7 @@ from domains.backups import (
     upkeep_actions,
     usage,
 )
-from domains.backups.models import Backup, RecoveryKey, Target
+from domains.backups.models import LEVELS, Backup, RecoveryKey, Target, at_least
 from domains.backups.port import BackupEngine, BackupTarget
 from domains.cluster.connection import incus_for, registered_cluster
 from domains.operations import dispatcher, runner
@@ -85,9 +86,10 @@ def _action(name: str, target: str, summary: str, index: int | None = None) -> d
             "timeout": ACTIONS[name].timeout}
 
 
-def _open(kind: str, backup: Backup, steps: list[dict], principal: str) -> Operation:
+def _open(kind: str, backup: Backup, steps: list[dict], principal: str,
+          deletion_id: str | None = None) -> Operation:
     operation = Operation(stack_id=backup.stack_id, backup_id=backup.id, kind=kind,
-                          created_by=principal)
+                          created_by=principal, deletion_id=deletion_id)
     db.session.add(operation)
     db.session.flush()
     runner.add_steps(operation, steps)
@@ -132,14 +134,63 @@ def take(stack_name: str, target_name, principal: str) -> dict:
     return describe(db.session.get(Backup, backup_id))
 
 
-def open_backup(stack: Stack, target: Target, principal: str,
-                scheduled_for: datetime | None = None) -> Operation:
-    """The caller holds the stack's lock, commits and queues."""
+def _key_refusal() -> ProblemDetailError | None:
     key = recovery_key_row()
-    if key is None or key.downloaded_at is None:
-        raise _refuse("Recovery key not downloaded", "Without it, these backups could not be read "
-                      "if corral's database were lost. An admin downloads it from the backups "
-                      "page.")
+    if key is not None and key.downloaded_at is not None:
+        return None
+    return _refuse("Recovery key not downloaded", "Without it, these backups could not be read "
+                   "if corral's database were lost. An admin downloads it from the backups page.")
+
+
+def _what(stack: Stack, marked: list[str],
+          owned: list[dict]) -> tuple[list[dict], ProblemDetailError | None]:
+    """(where each marked volume that Incus has is, why not all of them can be backed up)."""
+    there = {o["volume"]: o for o in owned if o["kind"] == names.VOLUME and o["volume"]}
+    missing = [name for name in marked if name not in there]
+    return [{"name": name, "project": there[name]["project"], "pool": there[name]["pool"],
+             "member": there[name]["member"] or stack.member, "source": there[name]["name"],
+             "size": there[name]["size"]} for name in marked if name in there], \
+        _refuse("Volume missing", f"Incus has no volume of this stack for "
+                f"{', '.join(missing)}.") if missing else None
+
+
+def _room_refusal(incus, backup: Backup) -> ProblemDetailError | None:
+    short = room.shortage(incus, backup.volumes)
+    # What an earlier backup left may be what takes the room. The first step removes it and asks
+    # again.
+    if short is None or actions.left_something(incus, backup):
+        return None
+    return _refuse(*short)
+
+
+def missing_for(stack: Stack, wanted: declared.Declared, owned: list[dict]) -> list[str]:
+    """What a backup of this stack needs of it and Incus does not have."""
+    refusals = [_what(stack, list(wanted.volumes), owned)[1]]
+    try:
+        _pre_steps(stack, wanted.pre, owned)
+    except ProblemDetailError as error:
+        refusals.append(error)
+    return [error.detail for error in refusals if error]
+
+
+def refusals(incus, stack: Stack, wanted: declared.Declared, owned: list[dict]) -> list[str]:
+    """Why `open_backup` would refuse now, for a plan. The target is not contacted."""
+    volumes, _ = _what(stack, list(wanted.volumes), owned)
+    planned = Backup(id="", stack_id=stack.id, revision=stack.applied_revision, volumes=volumes)
+    found = [_key_refusal(), _room_refusal(incus, planned)]
+    if db.session.execute(db.select(Target.id).filter_by(name=wanted.target)).first() is None:
+        found.append(_refuse("No such target", f"There is no backup target {wanted.target}."))
+    return missing_for(stack, wanted, owned) + [error.detail for error in found if error]
+
+
+def open_backup(stack: Stack, target: Target, principal: str,
+                scheduled_for: datetime | None = None,
+                deletion_id: str | None = None) -> Operation:
+    """The caller holds the stack's lock, commits and queues. `deletion_id`: it is the last one,
+    and the stack is destroyed after it."""
+    refusal = _key_refusal()
+    if refusal:
+        raise refusal
     marked = marked_volumes(stack)
     if not marked:
         raise _refuse("Nothing to back up", "The applied revision marks no volume with "
@@ -152,32 +203,24 @@ def open_backup(stack: Stack, target: Target, principal: str,
     db.session.flush()
     with incus_for(registered_cluster()) as incus:
         try:
-            everything = owned_objects(incus, stack.id)
-            owned = {o["volume"]: o for o in everything
-                     if o["kind"] == names.VOLUME and o["volume"]}
-            missing = [name for name in marked if name not in owned]
-            if missing:
-                raise _refuse("Volume missing", f"Incus has no volume of this stack for "
-                              f"{', '.join(missing)}.")
-            backup.volumes = [{
-                "name": name, "project": owned[name]["project"], "pool": owned[name]["pool"],
-                "member": owned[name]["member"] or stack.member, "source": owned[name]["name"],
-                "size": owned[name]["size"], "copy": f"corral-backup-{backup.id[:8]}-{index}",
-            } for index, name in enumerate(marked)]
-            short = room.shortage(incus, backup.volumes)
-            # What an earlier backup left may be what takes the room. The first step removes it
-            # and asks again.
-            if short is not None and not actions.left_something(incus, backup):
-                raise _refuse(*short)
+            owned = owned_objects(incus, stack.id)
+            volumes, refusal = _what(stack, marked, owned)
+            if refusal:
+                raise refusal
+            backup.volumes = [{**volume, "copy": f"corral-backup-{backup.id[:8]}-{index}"}
+                              for index, volume in enumerate(volumes)]
+            refusal = _room_refusal(incus, backup)
+            if refusal:
+                raise refusal
         except (IncusError, IncusUnreachable) as error:
             raise _refuse("Incus could not be read", str(error), 503) from None
     wanted = declared.applied(stack)
     return _open("backup", backup, [
         _action("clear-leftovers", stack.name, "remove what an earlier backup left"),
-        *(_pre_steps(stack, wanted.pre, everything) if wanted else ()),
+        *(_pre_steps(stack, wanted.pre, owned) if wanted else ()),
         *_each(backup, "snapshot-volume", "snapshot"),
         *_each(backup, "copy-volume", "copy"),
-    ], principal)
+    ], principal, deletion_id)
 
 
 def check(backup_id: str, principal: str) -> dict:
@@ -191,19 +234,20 @@ def check(backup_id: str, principal: str) -> dict:
     return describe(db.session.get(Backup, backup_id))
 
 
-def open_check(stack: Stack, backup_id: str, principal: str) -> Operation:
+def open_check(stack: Stack, backup_id: str, principal: str,
+               deletion_id: str | None = None) -> Operation:
     """The caller holds the stack's lock, commits and queues."""
     # Read again under the lock: it may have been deleted since the caller found it.
     backup = db.session.get(Backup, backup_id, populate_existing=True)
     if backup is None:
         raise ProblemDetailError(404, "No such backup", backup_id)
-    if backup.status not in ("stored", "readable"):
+    if backup.status not in LEVELS:
         raise _refuse("Not a complete backup", f"This backup is {backup.status}.")
     runner.refuse_if_open(stack, holds_stack=False)
     return _open("backup-check", backup, [
         _action("read-description", stack.name, "read the description"),
         *_each(backup, "read-volume", "read back"),
-    ], principal)
+    ], principal, deletion_id)
 
 
 def newest(stack: Stack) -> Backup | None:
@@ -216,7 +260,8 @@ def newest(stack: Stack) -> Backup | None:
 
 # -- running --------------------------------------------------------------------------------------
 
-def _store_steps(backup: Backup) -> list[dict]:
+def _store_steps(backup: Backup, last: bool) -> list[dict]:
+    """`last`: the stack is about to be destroyed, and nothing older is deleted meanwhile."""
     wanted = declared.applied(db.session.get(Stack, backup.stack_id))
     target = db.session.get(Target, backup.target_id)
     return [
@@ -225,7 +270,7 @@ def _store_steps(backup: Backup) -> list[dict]:
         _action("remove-copies", "copies", "remove the copies"),
         # Retention is about the target the manifest names. Another one is an admin's to clean.
         *([_action("forget-old", target.name, "delete the backups that are too old")]
-          if wanted and wanted.target == target.name else ())]
+          if wanted and wanted.target == target.name and not last else ())]
 
 
 def settle(operation: Operation) -> None:
@@ -235,17 +280,19 @@ def settle(operation: Operation) -> None:
     if operation.kind == "backup-check":
         # `unknown` could not read it, which says nothing about the backup. `failed` did.
         if completed:
-            backup.status, backup.readable_at, backup.check_error = "readable", _now(), None
+            backup.status = backup.status if at_least(backup.status, "readable") else "readable"
+            backup.readable_at, backup.check_error = _now(), None
         else:
             backup.check_error = operation.error
             if operation.status == "failed":
-                backup.status = "stored"
+                backup.status, backup.verified_at = "stored", None
         schedule.finish(operation, completed, operation.error)
         return
     if operation.kind == "backup" and completed:
         # In the same transaction, so a worker that dies here leaves it to be resumed.
-        schedule.follow(operation, _open("backup-store", backup, _store_steps(backup),
-                                         operation.created_by))
+        schedule.follow(operation, _open(
+            "backup-store", backup, _store_steps(backup, operation.deletion_id is not None),
+            operation.created_by, operation.deletion_id))
         return
     # With its description there it is a backup, whatever happened to the copies afterwards.
     backup.status = "stored" if backup.description else operation.status
@@ -277,11 +324,7 @@ def run_operation(operation_id: int) -> str:
                 # Queued twice. Run again, a failed one would remove a later backup's copies.
                 return operation.status
             status = _run(operation)
-            following = db.session.execute(db.select(Operation).filter(
-                Operation.backup_id == operation.backup_id, Operation.id > operation_id,
-                Operation.status.in_(OPEN))).scalar_one_or_none()
-            if following is not None:
-                runner.queue(following)
+            runner.queue_following(operation)
             return status
         finally:
             db.session.remove()
@@ -318,12 +361,9 @@ def _sum(backup: Backup, key: str) -> int | None:
     return None if None in values else sum(values)
 
 
-RESTORABLE = ("stored", "readable")
-
-
 def not_restorable(backup: Backup) -> str | None:
     """Why this backup cannot be restored, or None when it can."""
-    if backup.status not in RESTORABLE or not backup.description:
+    if backup.status not in LEVELS or not backup.description:
         return f"This backup is {backup.status}: only one that was stored whole is restored."
     if not all(v.get("stored") and v.get("sha256") for v in backup.volumes):
         return "The record of this backup lacks what was stored of a volume."
@@ -337,6 +377,7 @@ def not_restorable(backup: Backup) -> str | None:
 
 def _describe(backup: Backup, stack: Stack, target: Target, operation: Operation | None,
               busy: bool) -> dict:
+    doing = operation.kind if operation and operation.status in OPEN else None
     return {
         "id": backup.id, "stack": stack.name, "stack_deleted": stack.status == "deleted",
         "target": target.name, "encrypted": target.encrypted,
@@ -347,11 +388,11 @@ def _describe(backup: Backup, stack: Stack, target: Target, operation: Operation
                      "sha256": v.get("sha256")} for v in backup.volumes],
         "bytes_read": _sum(backup, "bytes"), "bytes_added": _sum(backup, "added"),
         "error": backup.error, "check_error": backup.check_error,
+        "verified_at": _iso(backup.verified_at), "verify_error": backup.verify_error,
         "readable_at": _iso(backup.readable_at), "created_by": backup.created_by,
         "created_at": _iso(backup.created_at), "finished_at": _iso(backup.finished_at),
         "operation": operation.id if operation else None,
-        "checking": bool(operation and operation.kind == "backup-check"
-                         and operation.status in OPEN),
+        "checking": doing == "backup-check", "verifying": doing == "backup-verify",
     }
 
 
@@ -375,10 +416,11 @@ def describe(backup: Backup) -> dict:
 
 
 def every() -> dict:
-    return {"backups": _listed(), "time_zone": schedule.time_zone()}
+    return {"backups": _listed(), "time_zone": schedule.time_zone(),
+            "copies_left": schedule.copies_left()}
 
 
 def of_stack(name: str) -> dict:
     stack = stacks.get_stack(name)
     return {"backups": _listed(Backup.stack_id == stack.id), "volumes": marked_volumes(stack),
-            **schedule.of_stack(stack)}
+            "copy": copies.of_stack(stack.id), **schedule.of_stack(stack)}

@@ -13,7 +13,7 @@ from api import api_v1
 from domains.backups import schedule
 from domains.operations import runner
 from domains.operations.models import Operation
-from domains.stacks import service
+from domains.stacks import deletion, service
 from domains.stacks.models import Plan, Stack, StackRevision
 from infrastructure.database import db
 from shared.auth import require_role
@@ -52,7 +52,8 @@ def list_stacks():
         query = query.filter(Stack.status != "deleted")
     backups = schedule.summaries()
     return jsonify({"stacks": [{**service.describe_stack(s), "backups": backups.get(s.id)}
-                               for s in db.session.execute(query).scalars()]})
+                               for s in db.session.execute(query).scalars()],
+                    "copies_left": schedule.copies_left()})
 
 
 @api_v1.put("/stacks/<name>")
@@ -103,7 +104,15 @@ def create_plan(name):
     revision = body.get("revision")
     if revision is not None and not isinstance(revision, int):
         raise ProblemDetailError(422, "Invalid revision", "revision is a number")
-    plan = service.make_plan(name, body.get("kind", "apply"), g.principal.name, revision)
+    kind, last_backup = body.get("kind", "apply"), body.get("last_backup")
+    if kind == "delete":
+        plan = deletion.make_plan(name, g.principal.name, last_backup)
+    elif kind != "apply":
+        raise ProblemDetailError(422, "Unknown plan kind", "A plan is 'apply' or 'delete'.")
+    elif last_backup is not None:
+        raise ProblemDetailError(422, "Invalid last_backup", "Only a delete takes a last backup.")
+    else:
+        plan = service.make_plan(name, g.principal.name, revision)
     return jsonify(service.describe_plan(plan)), 201
 
 

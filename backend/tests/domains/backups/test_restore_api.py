@@ -17,6 +17,7 @@ import pytest
 
 from domains.backups import (
     archive,
+    importing,
     restore,
     restore_actions,
     restore_plan,
@@ -803,6 +804,74 @@ def test_a_prune_waits_for_a_restore_into_another_stack(into_a_copy, apply, held
         restore.run_operation(opened)
         restore.run_operation(held[-1])
         assert upkeep.open_prune(backups.locked_stack(stacks.get_stack("shop").id), "schedule")
+
+
+def _prune(stacks_app):
+    """Opens the weekly prune of `shop` and answers its id, or why it was refused."""
+    with stacks_app.app_context():
+        try:
+            made = upkeep.open_prune(backups.locked_stack(stacks.get_stack("shop").id),
+                                     "schedule").id
+        except ProblemDetailError as error:
+            db.session.rollback()
+            return error.title, error.extra["operation"]
+        db.session.commit()
+        return made
+
+
+def _end(stacks_app, operation_id):
+    with stacks_app.app_context():
+        db.session.get(Operation, operation_id).status = "completed"
+        db.session.commit()
+
+
+@pytest.mark.parametrize("kind", ["backup-prune", "backup-forget"])
+def test_a_restore_is_refused_while_a_prune_moves_what_it_reads(
+        api, into_a_copy, apply, held, stacks_app, kind):
+    """The prune began first, on the backup's own stack, which the restore does not hold."""
+    pruning = _prune(stacks_app)
+    with stacks_app.app_context():
+        db.session.get(Operation, pruning).kind = kind
+        db.session.commit()
+    refused = apply(into_a_copy["id"], 409)
+    assert (refused["title"], refused["operation"]) == ("An operation is open", pruning)
+    # It only has to wait: the plan is as good as it was.
+    assert api.get(f"/api/v1/plans/{into_a_copy['id']}",
+                   headers=VIEWER).get_json()["status"] == "ready"
+    _end(stacks_app, pruning)
+    assert apply(into_a_copy["id"])["kind"] == "restore-import"
+
+
+def test_a_continuation_that_only_reads_secrets_waits_for_a_prune_too(
+        api, backed, put, ask, apply, engine, stacks_app, monkeypatch):
+    put(COPY, name="copy")
+    planned = ask("copy", backup=backed["id"], volumes=MAP)
+    queued = []
+    monkeypatch.setattr(runner, "queue", lambda operation: queued.append(operation.id))
+    assert run(stacks_app, apply(planned["id"])["id"]) == "completed"
+    engine.down = True
+    assert run(stacks_app, queued[-1]) == "failed"
+    engine.down = False
+    again = ask("copy", **{"continue": planned["id"]})
+    assert "import-volume" not in [a["action"] for a in again["actions"]]
+    assert "set-secrets" in [a["action"] for a in again["actions"]]
+    pruning = _prune(stacks_app)
+    assert apply(again["id"], 409)["operation"] == pruning
+    _end(stacks_app, pruning)
+    assert run(stacks_app, apply(again["id"])["id"]) == "completed"
+
+
+def test_a_prune_and_a_restore_that_begin_together_see_each_other(into_a_copy, apply, meets,
+                                                                 stacks_app):
+    rows = db.select(Backup.id).filter_by(id=into_a_copy["backup"]["id"])
+    shop = db.select(Stack.id).filter_by(name="shop").scalar_subquery()
+    refused = meets(lambda: apply(into_a_copy["id"], 409), rows,
+                    lambda other: other.execute(db.insert(Operation).values(
+                        id=9000, stack_id=shop, kind="backup-prune", created_by="schedule")))
+    assert (refused["title"], refused["operation"]) == ("An operation is open", 9000)
+    _end(stacks_app, 9000)
+    title, _ = meets(lambda: _prune(stacks_app), rows, _restoring(into_a_copy, stacks_app))
+    assert title == "The backup is in use"
 
 
 def test_a_backup_is_kept_only_for_a_stacks_latest_restore_and_while_the_stack_is_there(
@@ -1915,13 +1984,13 @@ def test_the_archives_end_is_sent_only_once_the_engine_ended_well(sim):
     whole = sim._export_volume(httpx.Request("POST", "https://x/1.0/y"), "corral",
                                "source").content
     stored = archive.copy(iter([whole]))
-    volume_ = {"from": "pgdata", "incoming": "in-0", "size": "2GiB", "idmap": None,
-               "stored": "s", "bytes": stored.bytes, "sha256": stored.sha256}
-    good = b"".join(restore_actions._archive(_Engine(whole, True), volume_, 60)({"k": "v"}))
+    arrival = importing.Arrival("pgdata", "in-0", "corral", "2GiB", "s", stored.bytes,
+                                stored.sha256, None)
+    good = b"".join(importing.archive(_Engine(whole, True), arrival, 60)({"k": "v"}))
     assert archive.copy(iter([good])).bytes > len(DATA)
     sent = []
     with pytest.raises(EngineError, match="did not match its hash"):
-        for piece in restore_actions._archive(_Engine(whole, False), volume_, 60)({"k": "v"}):
+        for piece in importing.archive(_Engine(whole, False), arrival, 60)({"k": "v"}):
             sent.append(piece)
     assert b"".join(sent) == good[:-1024]
     with pytest.raises(archive.BrokenArchive):

@@ -6,23 +6,27 @@ from another host, it is unreachable, or it is a different instance's address.
 - `CorralHost`: corral runs on that member, so its host is on the bridge.
 - `MemberIngress`: any other member. The probe runs in the member's ingress instance, which is on
   the same bridge, through the Incus API.
+- `PortForward`: the temporary copy a backup is verified in, which nothing on its member reaches.
+  Incus opens the port from inside the instance (ADR 0020, "As built: step 5").
 
 The plan chooses, and writes the choice into the step (`params["via"]`): a step without one runs
-from corral's host. A new place to probe from is a new class here and a case in `choose`.
+from corral's host. A new place to probe from is a new class here and a line in `_KINDS`.
 """
 
 import re
+import time
 from typing import Protocol
 
 from domains.ingress.plan import usable_ingress
 from domains.operations.dispatcher import StepContext
 from infrastructure import probes
-from infrastructure.incus import Outcome, Owner
+from infrastructure.incus import IncusError, Outcome, Owner
 
 HTTP_TIMEOUT = 5
 TCP_TIMEOUT = 3
 _STATUS = re.compile(r"^\s*HTTP/\d(?:\.\d)? (\d{3})\b", re.MULTILINE)
 _UNREACHABLE = re.compile(r"unreachable|no route to host", re.IGNORECASE)
+_REFUSED = re.compile(r"connection refused", re.IGNORECASE)
 _LOG_LIMIT = 65536      # the first status line counts, and a long header must not push it out
 
 
@@ -84,6 +88,61 @@ class MemberIngress:
         return result.metadata.get("return"), said
 
 
+class PortForward:
+    """Incus connects from inside the instance, on any member, a VM's too, and answers 500 with
+    the reason when it could not. Only a refusal on a running instance is the service's no."""
+
+    def __init__(self, ctx: StepContext, via: dict):
+        params, self._ctx, self._name = ctx.step.params, ctx, ctx.step.params["name"]
+        self._scope = ctx.incus.scope(params["project"], target=params["member"])
+        self._owner = Owner(stack=ctx.extras["stack"], revision=ctx.extras["revision"],
+                            copy_of=ctx.extras.get("copy_of"))
+
+    def tcp(self, address: str, port: int) -> tuple[str, str]:
+        what = f"tcp {address}:{port} from inside {self._name}"
+        return self._through(what, address, port, lambda _: (probes.PASS, f"{what}: accepted"))
+
+    def http(self, address: str, port: int, path: str, expect: int) -> tuple[str, str]:
+        what = f"GET http://{address}:{port}{path} from inside {self._name}"
+        request = (f"GET {path} HTTP/1.1\r\nHost: {address}:{port}\r\n"
+                   f"User-Agent: corral-probe\r\nConnection: close\r\n\r\n").encode()
+
+        def ask(stream) -> tuple[str, str]:
+            until, said = time.monotonic() + HTTP_TIMEOUT, b""
+            stream.send(request, HTTP_TIMEOUT)
+            while b"\n" not in said and len(said) < _LOG_LIMIT:
+                left = until - time.monotonic()
+                piece = stream.receive(4096, left) if left > 0 else b""
+                if not piece:
+                    break
+                said += piece
+            answered = _STATUS.match(said.decode(errors="replace"))
+            if not answered:
+                return probes.FAIL, f"{what}: no HTTP answer"
+            status = int(answered.group(1))
+            if status == expect:
+                return probes.PASS, f"{what}: {status}"
+            return probes.FAIL, f"{what}: {status}, expected {expect}"
+        return self._through(what, address, port, ask)
+
+    def _through(self, what: str, address: str, port: int, ask) -> tuple[str, str]:
+        try:
+            with self._ctx.incus.port_forward(self._scope, self._owner, self._name, address,
+                                              port) as stream:
+                return ask(stream)
+        except TimeoutError:
+            return probes.FAIL, f"{what}: no answer in {HTTP_TIMEOUT}s"
+        except ConnectionError as error:
+            return probes.FAIL, f"{what}: the connection was closed ({error})"
+        except IncusError as error:
+            refused = _REFUSED.search(error.message) and self._running()
+            return probes.FAIL if refused else probes.UNKNOWN, f"{what}: {error.message}"
+
+    def _running(self) -> bool:
+        found = self._ctx.incus.find_instance(self._scope, self._name)
+        return found is not None and found.data.get("status") == "Running"
+
+
 def _last(said: str) -> str:
     lines = said.strip().splitlines()
     return lines[-1].strip()[-300:] if lines else "no answer"
@@ -100,6 +159,13 @@ def choose(incus, member: str, member_address: str) -> tuple[dict | None, str | 
             "ingress_stack": ingress.stack.id}, None
 
 
+PORT_FORWARD = {"kind": "port-forward"}
+_KINDS = {"member-ingress": MemberIngress, "port-forward": PortForward}
+
+
 def of(ctx: StepContext) -> Vantage:
     via = ctx.step.params.get("via")
-    return MemberIngress(ctx, via) if via else CorralHost()
+    if not via:
+        return CorralHost()
+    # The steps stored before there was a second kind do not name theirs.
+    return _KINDS[via.get("kind", "member-ingress")](ctx, via)

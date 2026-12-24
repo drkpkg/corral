@@ -35,15 +35,17 @@ def waiting(queue: str) -> list[str]:
     return Queue(queue, connection=connection()).job_ids
 
 
-def enqueue(function: str, *args, queue: str = OPERATIONS, job_id: str, job_timeout: int):
-    """Enqueue `module:function(*args)` under a job id that is new each time. Whether the work
-    is already being done is the job's own lock to decide, not RQ's view of a job: a worker
-    killed mid-job leaves that job "started" in Redis until its timeout runs out."""
+def enqueue(function: str, *args, queue: str = OPERATIONS, job_id: str, job_timeout: int,
+            first: bool = False):
+    """Enqueue `module:function(*args)` under a job id that is new each time, `first` before what
+    already waits. Whether the work is already being done is the job's own lock to decide, not
+    RQ's view of a job: a worker killed mid-job leaves that job "started" in Redis until its
+    timeout runs out."""
     module, name = function.split(":")
     if current_app.extensions.get(INLINE):
         getattr(importlib.import_module(module), name)(*args)
         return None
     from rq import Queue
     return Queue(queue, connection=connection()).enqueue(
-        f"{module}.{name}", *args, job_id=job_id, job_timeout=job_timeout,
+        f"{module}.{name}", *args, job_id=job_id, job_timeout=job_timeout, at_front=first,
         result_ttl=86400, failure_ttl=7 * 86400)

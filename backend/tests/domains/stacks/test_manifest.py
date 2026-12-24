@@ -4,6 +4,7 @@ import pathlib
 
 import pytest
 
+from domains.backups import declared
 from domains.stacks import interpolation, manifest, names, planner
 
 EXAMPLES = pathlib.Path(__file__).resolve().parents[4] / "examples" / "stacks"
@@ -223,8 +224,9 @@ def test_backups_get_their_defaults():
 @pytest.mark.parametrize("rest, path", [
     (", verify: {schedule: '0 0 31 2 *'}", "spec.backups.verify.schedule"),
     (", verify: {schedule: '0 5 * *'}", "spec.backups.verify.schedule"),
-    (", verify: {restore: true}", "spec.backups.verify.restore"),
-    (", verify: {beforeDelete: false}", "spec.backups.verify.beforeDelete"),
+    (", verify: {restore: maybe}", "spec.backups.verify.restore"),
+    (", verify: {beforeDelete: 1}", "spec.backups.verify.beforeDelete"),
+    (", verify: {acceptUnknownSpool: []}", "spec.backups.verify.acceptUnknownSpool"),
     (", pre: [{service: db, exec: [sync]}, {service: nope, exec: [sync]}]",
      "spec.backups.pre.1.service"),
     (", retention: {}", "spec.backups.retention"),
@@ -234,8 +236,18 @@ def test_what_backups_cannot_say(rest, path):
     assert paths_of(_with_backups(rest)) == {path}
 
 
-def test_verify_restore_can_be_declared_off():
-    assert paths_of(_with_backups(", verify: {restore: false}")) == set()
+def test_what_a_check_and_a_delete_do_is_declared():
+    normalized, problems = problems_of(_with_backups(", verify: {restore: true}"))
+    assert problems == set() and normalized["spec"]["backups"]["verify"] == {
+        "schedule": "0 5 * * 0", "restore": True, "beforeDelete": True,
+        "acceptUnknownSpool": False}
+    wanted = declared.read(normalized)
+    assert (wanted.level, wanted.before_delete, wanted.accept_unknown_spool) == (
+        "verified", True, False)
+    # One that says nothing of it, or that was stored before it could, gets the same defaults.
+    wanted = declared.read(problems_of(_with_backups(""))[0])
+    assert (wanted.level, wanted.before_delete, wanted.accept_unknown_spool) == (
+        "readable", True, False)
 
 
 @pytest.mark.parametrize("schedule", ["0 0 31 2 *", "61 * * * *", "@daily", "0 3 * * mon"])

@@ -165,7 +165,7 @@ def test_it_is_refused_when_nothing_is_marked(api, target, put, plan, apply, tak
     apply(plan()["id"])
     assert take(409)["title"] == "Nothing to back up"
     assert api.get(URL, headers=VIEWER).get_json() == {
-        "backups": [], "volumes": [], "schedule": None, "runs": []}
+        "backups": [], "volumes": [], "copy": None, "schedule": None, "runs": []}
 
 
 @pytest.mark.parametrize("driver, used, title", [

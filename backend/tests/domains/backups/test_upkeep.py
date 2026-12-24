@@ -231,7 +231,7 @@ def test_the_prune_ends_what_a_delete_began_and_forgets_it_last(api, nights, tur
     """No retention runs for a deleted stack. And the prune finds a repository by its records:
     without one, what a failed prune left there would stay for good."""
     nights(1)
-    apply(plan(kind="delete")["id"])
+    apply(plan(kind="delete", last_backup="none")["id"])
     (backup,) = every(api)
     memory.down = True
     delete(api, backup["id"])
@@ -399,7 +399,7 @@ def test_one_that_could_not_be_deleted_can_be_deleted_again(api, take, memory):
 
 def test_a_deleted_stacks_backup_can_be_deleted(api, nights, plan, apply, memory):
     nights(1)
-    apply(plan(kind="delete")["id"])
+    apply(plan(kind="delete", last_backup="none")["id"])
     (backup,) = api.get("/api/v1/backups", headers=VIEWER).get_json()["backups"]
     assert backup["stack_deleted"] is True and backup["deletable"] is True
     delete(api, backup["id"])

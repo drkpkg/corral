@@ -4,7 +4,7 @@ import { MapInput, layoutMap } from './map-layout';
 
 const instance = (name: string, member: string, extra: Partial<InventoryInstance> = {}): InventoryInstance => ({
   project: 'default', name, member, type: 'container', status: 'Running', image: null, limits: {},
-  stack: null, managed: false, networks: ['incusbr0'], ...extra,
+  stack: null, managed: false, networks: ['incusbr0'], copy_of: null, ...extra,
 });
 
 const stack = (name: string, member: string, extra: Partial<Stack> = {}): Stack => ({
@@ -71,6 +71,17 @@ describe('the cluster map layout', () => {
     expect([away.displaced, home.displaced]).toEqual([true, false]);
     expect(home.drift).toBe(true);
     expect(layoutMap(input()).nodes.find((n) => n.name === 'shop-db')!.displaced).toBe(true);
+  });
+
+  it('draws a temporary copy last in the stack it copies, and not as displaced', () => {
+    const copy = instance('a-copy', 'node02', { stack: 'c1', managed: true, copy_of: { id: SHOP.id, name: 'shop' } });
+    const map = layoutMap(input({ instances: [...input().instances, copy] }));
+    const group = map.groups.find((g) => g.id === `stack:${SHOP.id}:node02`)!;
+    expect(group.nodes).toEqual(['default/shop-db', 'default/a-copy']);
+    const node = map.nodes.find((n) => n.name === 'a-copy')!;
+    expect([node.copy, node.stack, node.displaced]).toEqual([true, 'shop', false]);
+    const alone = layoutMap(input({ instances: [copy] })).groups.find((g) => g.id === `stack:${SHOP.id}:node02`)!;
+    expect(alone.displaced).toBe(false);
   });
 
   it('keeps an unknown status unknown, never stopped', () => {

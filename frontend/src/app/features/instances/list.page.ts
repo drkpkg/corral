@@ -3,12 +3,15 @@ import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 
 import { apiErrorMessage } from '../../core/api-error';
+import { LastBackupLevel } from '../../core/api-types';
 import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { ClusterStore, InstanceRow } from '../../core/cluster.store';
 import { t } from '../../core/i18n';
 import { formatWhen } from '../../shared/format';
 import { CORRAL_UI, ToastService } from '../../shared/ui';
+import { DeletePlanner } from '../plans/delete-planner';
+import { DeleteRefusalComponent } from '../plans/delete-refusal.component';
 import { InstanceTableComponent } from './instance-table.component';
 
 interface Removal {
@@ -25,7 +28,7 @@ interface Removal {
  */
 @Component({
   selector: 'corral-instance-list',
-  imports: [FormsModule, RouterLink, InstanceTableComponent, ...CORRAL_UI],
+  imports: [FormsModule, RouterLink, DeleteRefusalComponent, InstanceTableComponent, ...CORRAL_UI],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <corral-page-header [heading]="t().instances.list.title" [description]="subtitle()">
@@ -84,7 +87,7 @@ interface Removal {
       </form>
     </corral-dialog>
 
-    <corral-dialog [heading]="t().instances.stackDelete.heading(stackRow()?.inventory?.name ?? '')" [open]="!!stackRow()" [busy]="planning()" (closed)="stackRow.set(null)">
+    <corral-dialog [heading]="t().instances.stackDelete.heading(stackRow()?.inventory?.name ?? '')" [open]="!!stackRow()" [busy]="planner.busy()" (closed)="stackRow.set(null)">
       @if (stackRow(); as row) {
         <div class="flex flex-col gap-2 text-small">
           <span>
@@ -92,12 +95,10 @@ interface Removal {
           </span>
           <span class="text-muted">{{ t().instances.stackDelete.stackInstances }} <span class="font-mono">{{ stackInstances(row).join(', ') }}</span></span>
         </div>
-        @if (planError()) {
-          <corral-alert tone="danger">{{ planError() }}</corral-alert>
-        }
+        <corral-delete-refusal [planner]="planner" (chosen)="planStackDelete(row, $event)" />
         <div class="flex justify-end gap-2">
-          <button corralButton type="button" [disabled]="planning()" (click)="stackRow.set(null)">{{ t().common.cancel }}</button>
-          <button corralButton="danger" type="button" [busy]="planning()" [disabled]="planning() || !stackName(row)" (click)="planStackDelete(row)">
+          <button corralButton type="button" [disabled]="planner.busy()" (click)="stackRow.set(null)">{{ t().common.cancel }}</button>
+          <button corralButton="danger" type="button" [busy]="planner.busy()" [disabled]="planner.busy() || !stackName(row)" (click)="planStackDelete(row)">
             {{ t().instances.stackDelete.plan }}
           </button>
         </div>
@@ -116,8 +117,7 @@ export class InstanceListPage {
   protected readonly removals = signal<Removal[]>([]);
   protected readonly removing = signal(false);
   protected readonly stackRow = signal<InstanceRow | null>(null);
-  protected readonly planning = signal(false);
-  protected readonly planError = signal('');
+  protected readonly planner = new DeletePlanner(this.api);
   protected typed = '';
   protected readonly t = t;
 
@@ -148,7 +148,7 @@ export class InstanceListPage {
 
   protected removeRow(row: InstanceRow): void {
     if (row.inventory.managed) {
-      this.planError.set('');
+      this.planner.clear();
       this.stackRow.set(row);
     } else {
       this.confirmRemoval([row]);
@@ -205,21 +205,15 @@ export class InstanceListPage {
       .map((r) => r.inventory.name);
   }
 
-  protected async planStackDelete(row: InstanceRow): Promise<void> {
+  protected async planStackDelete(row: InstanceRow, level?: LastBackupLevel): Promise<void> {
     const stack = this.stackName(row);
     if (!stack) {
       return;
     }
-    this.planning.set(true);
-    this.planError.set('');
-    try {
-      const plan = await this.api.plan(stack, 'delete');
+    const id = await this.planner.plan(stack, level);
+    if (id) {
       this.stackRow.set(null);
-      await this.router.navigate(['/plans', plan.id]);
-    } catch (error) {
-      this.planError.set(apiErrorMessage(error, t().instances.stackDelete.planFailed));
-    } finally {
-      this.planning.set(false);
+      await this.router.navigate(['/plans', id]);
     }
   }
 

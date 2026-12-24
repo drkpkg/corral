@@ -50,7 +50,8 @@ type StateAction = 'start' | 'stop' | 'restart' | 'freeze' | 'unfreeze';
 /**
  * One instance (docs/design.md, "05 · Detalle de instancia"), managed or not (ADR 0015): its
  * header with the actions its state allows, and eight tabs in a fixed order (nine for an admin,
- * with Archivos). A stack's instance keeps its config and its existence in the manifest.
+ * with Archivos). A stack's instance keeps its config and its existence in the manifest. The
+ * temporary copy of a stack is only shown: corral makes it and deletes it (ADR 0020).
  *
  * The page reads the instance and holds the header's actions and dialogs. The tabs with forms
  * (Recursos, Snapshots, Backups) are components with their own state, so a read or another
@@ -92,7 +93,9 @@ type StateAction = 'start' | 'stop' | 'restart' | 'freeze' | 'unfreeze';
             <p class="text-small text-muted">
               {{ d.type === 'virtual-machine' ? t().common.virtualMachine : t().common.container }}{{ d.image ? ' · ' + d.image : '' }}
               · <span class="font-mono">{{ d.member }}</span> · {{ t().instance.header.project(d.project) }}
-              @if (d.managed) {
+              @if (d.copy_of; as original) {
+                · {{ t().common.copyOf }} <a [routerLink]="['/stacks', original.name]" class="text-accent hover:underline">{{ original.name }}</a>
+              } @else if (d.managed) {
                 · {{ t().common.stack }} @if (d.stack?.name) { <a [routerLink]="['/stacks', d.stack!.name]" class="text-accent hover:underline">{{ d.stack!.name }}</a> } @else { {{ d.stack?.id }} }
               } @else {
                 · <corral-badge tone="neutral">{{ t().common.unmanaged }}</corral-badge>
@@ -101,7 +104,7 @@ type StateAction = 'start' | 'stop' | 'restart' | 'freeze' | 'unfreeze';
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
-          @if (auth.can('operator')) {
+          @if (auth.can('operator') && !d.copy_of) {
             @for (action of stateActions(); track action.id) {
               <button [corralButton]="action.primary ? 'primary' : ''" size="icon" type="button" [corralTooltip]="label(action.id, action.label)"
                       [busy]="running() === action.id" [disabled]="!!running()" (click)="state(action.id)">
@@ -109,7 +112,7 @@ type StateAction = 'start' | 'stop' | 'restart' | 'freeze' | 'unfreeze';
               </button>
             }
           }
-          @if (auth.can('admin') && d.status === 'Running') {
+          @if (auth.can('admin') && d.status === 'Running' && !d.copy_of) {
             <span class="mx-1 h-6 w-px bg-line" aria-hidden="true"></span>
             <a corralButton size="icon" [href]="terminalUrl()" target="_blank" rel="noopener" [corralTooltip]="t().instance.header.openTerminal">
               <corral-icon name="terminal" />
@@ -469,7 +472,7 @@ export class InstancePage {
       { id: 'network', label: labels.network },
       { id: 'snapshots', label: labels.snapshots, count: this.detail()?.snapshots.length ?? null },
       { id: 'backups', label: labels.backups, count: this.detail()?.backups.length ?? null },
-      ...(this.auth.can('admin') ? [{ id: 'files', label: labels.files }] : []),
+      ...(this.auth.can('admin') && !this.detail()?.copy_of ? [{ id: 'files', label: labels.files }] : []),
       { id: 'activity', label: labels.activity },
     ];
   });

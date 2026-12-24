@@ -17,7 +17,7 @@ from domains.stacks.models import Stack, StackSecret
 from infrastructure import probes
 from infrastructure.database import db
 from shared.encryption import decrypt
-from tests.domains.stacks.conftest import MANIFEST, OPERATOR, VIEWER
+from tests.domains.stacks.conftest import ADMIN, MANIFEST, OPERATOR, VIEWER
 
 pytestmark = pytest.mark.postgres
 KEY = "user.corral.stack"
@@ -485,7 +485,7 @@ def test_backups_are_added_to_an_applied_stack_without_an_update(api, put, plan,
     assert document["actions"] == []
     assert document["notes"] == [
         "backups: `0 3 * * *` to nas, keeps daily 7, reads the newest back `0 5 * * 0`, volumes "
-        "pgdata",
+        "pgdata, a last backup before a delete",
         "backups: pre runs in db: sh -c 'pg_dump shop > /var/lib/postgresql/data/dump' (at most "
         "10m)"]
     operation = apply(document["id"])
@@ -498,7 +498,7 @@ def test_backups_are_added_to_an_applied_stack_without_an_update(api, put, plan,
     again = plan()
     assert again["actions"] == [] and again["notes"][2] == (
         "backups were: `0 3 * * *` to nas, keeps daily 7, reads the newest back `0 5 * * 0`, "
-        "volumes pgdata")
+        "volumes pgdata, a last backup before a delete")
     apply(again["id"])
     put(MANIFEST)
     (note,) = plan()["notes"]
@@ -531,13 +531,6 @@ def test_backups_need_a_target_and_the_recovery_key_downloaded(put, plan, apply,
     put(BACKED)
     (problem,) = plan(expect=409)["problems"]
     assert problem.startswith("spec.backups: the recovery key was not downloaded yet")
-
-
-def test_a_delete_plan_says_that_no_last_backup_is_taken(put, plan, apply, nas):
-    put(BACKED)
-    apply(plan()["id"])
-    (note,) = plan(kind="delete")["notes"]
-    assert "no last backup" in note and "nas" in note
 
 
 def test_delete_destroys_everything_and_frees_the_name(api, put, plan, apply, sim, stacks_app):
@@ -723,3 +716,24 @@ def test_a_blue_green_service_may_be_either_slot(api, put, plan, apply):
     assert apply(plan()["id"])["status"] == "completed"
     web = next(s for s in _listed(api)["services"] if s["name"] == "web")
     assert web["instances"] == ["shop-web-a", "shop-web-b"]
+
+
+@pytest.mark.parametrize("name", ["corral-verify-1", "corral-canary-1", "ingress-node09"])
+def test_the_names_corral_gives_are_no_stacks(put, name):
+    answer = put(MANIFEST.replace("name: shop", f"name: {name}"), name=name)
+    assert answer.status_code == 422 and "names starting with" in str(answer.get_json())
+    # The word is free where corral does not use it.
+    assert put(MANIFEST.replace("name: shop", "name: corral-verified"),
+               name="corral-verified").status_code == 201
+
+
+def test_the_isolated_network_is_never_the_stacks_network(api, sim):
+    """Every stack made from then on would reach nothing, and its neighbours the copies."""
+    sim.networks["corral-verify"] = {"name": "corral-verify", "type": "bridge", "managed": True,
+                                     "config": {"user.corral.role": "isolation"}}
+    sim.networks["lan"] = {"name": "lan", "type": "bridge", "managed": True, "config": {}}
+    refused = api.put("/api/v1/cluster/settings", json={"stack_network": "corral-verify"},
+                      headers=ADMIN)
+    assert refused.status_code == 422 and refused.get_json()["title"] == "Not a network for stacks"
+    assert api.put("/api/v1/cluster/settings", json={"stack_network": "lan"},
+                   headers=ADMIN).status_code == 200

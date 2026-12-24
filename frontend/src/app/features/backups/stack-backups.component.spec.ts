@@ -11,6 +11,7 @@ const SCHEDULE: StackSchedule = {
   running: null, waiting: null, last: null, attention: null, retention: { daily: 7 },
   pre: [{ service: 'db', exec: ['pg_dump', 'shop'], timeout: '10m' }],
   check: { schedule: '0 5 * * 0', next_at: null, last: null }, prune: { next_at: null, last: null },
+  verify: { level: 'readable', before_delete: true, blocked: [] },
 };
 
 describe("a stack's backups", () => {

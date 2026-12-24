@@ -40,6 +40,10 @@ _OCTAL = re.compile(rb"[0-7]{11}\0")
 
 # -- the index ------------------------------------------------------------------------------------
 
+class NotRewritable(BrokenArchive):
+    """The archive's index has a form corral does not rewrite. It may be just what was stored."""
+
+
 def _entry(mapping: yaml.MappingNode, key: str) -> yaml.Node | None:
     for name, value in mapping.value:
         if name.value == key:
@@ -53,7 +57,7 @@ def _mapping(parent: yaml.Node | None, key: str) -> yaml.MappingNode:
     name here, and of a key written twice one reader takes the first and another the last."""
     found = _entry(parent, key) if isinstance(parent, yaml.MappingNode) else None
     if not isinstance(found, yaml.MappingNode):
-        raise BrokenArchive(f"the archive's index has no `{key}` section")
+        raise NotRewritable(f"the archive's index has no `{key}` section")
     _plain(found, key)
     return found
 
@@ -62,9 +66,9 @@ def _plain(mapping: yaml.MappingNode, where: str) -> None:
     names = [name.value for name, _ in mapping.value
              if isinstance(name, yaml.ScalarNode) and name.tag == _STRING]
     if len(names) != len(mapping.value):
-        raise BrokenArchive(f"the archive's index has a key in `{where}` that is not a name")
+        raise NotRewritable(f"the archive's index has a key in `{where}` that is not a name")
     if len(set(names)) != len(names):
-        raise BrokenArchive(f"the archive's index has a key twice in `{where}`")
+        raise NotRewritable(f"the archive's index has a key twice in `{where}`")
 
 
 def _put(mapping: yaml.MappingNode, key: str, value: str) -> None:
@@ -90,15 +94,15 @@ def index(text: bytes, *, name: str, keys: dict[str, str], size: str,
     try:
         root = yaml.compose(text, Loader=yaml.SafeLoader)
     except yaml.YAMLError:
-        raise BrokenArchive("the archive's index is not YAML") from None
+        raise NotRewritable("the archive's index is not YAML") from None
     if not isinstance(root, yaml.MappingNode):
-        raise BrokenArchive("the archive's index is not a mapping")
+        raise NotRewritable("the archive's index is not a mapping")
     _plain(root, "the index")
     described = _mapping(root, "config")
     volume = _mapping(described, "volume")
     config = _mapping(volume, "config")
     if _listed(_entry(root, "snapshots")) or _listed(_entry(described, "volume_snapshots")):
-        raise BrokenArchive("the archive holds snapshots, and each carries keys of its own")
+        raise NotRewritable("the archive holds snapshots, and each carries keys of its own")
     _put(root, "name", name)
     _put(volume, "name", name)
     config.value = [(key, value) for key, value in config.value
@@ -172,7 +176,7 @@ def _first_member(source: _Input) -> tuple[int, int]:
              and header[257:265] == tarfile.POSIX_MAGIC and not any(header[345:])
              and _OCTAL.fullmatch(header[124:136]) is not None and _summed(header))
     if not plain:
-        raise BrokenArchive(f"the archive's first entry is not a plain {INDEX}")
+        raise NotRewritable(f"the archive's first entry is not a plain {INDEX}")
     size = int(header[124:135], 8)
     end = _BLOCK + -(-size // _BLOCK) * _BLOCK
     source.need(end)

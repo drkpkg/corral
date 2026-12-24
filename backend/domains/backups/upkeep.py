@@ -56,8 +56,10 @@ def open_prune(stack: Stack, principal: str) -> Operation:
         ).scalars().all()
     if not places:
         raise ProblemDetailError(409, "Nothing to clean", f"{stack.name} has no backups.")
-    # A restore into another stack reads without a lock, and what it reads may be moved.
-    own = set(db.session.execute(db.select(Backup.id).filter_by(stack_id=stack.id)).scalars())
+    # A restore into another stack does not lock this one, and what it reads may be moved. Both
+    # lock the backups' rows, so one of the two sees the other.
+    own = set(db.session.execute(db.select(Backup.id).filter_by(stack_id=stack.id)
+                                 .order_by(Backup.id).with_for_update()).scalars())
     for backup, reader in usage.readers().items():
         if backup in own:
             raise _in_use(reader)

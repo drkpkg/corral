@@ -21,6 +21,7 @@ export const es = {
     operationKinds: {
       apply: 'aplicar', delete: 'borrado', backup: 'copia', 'backup-store': 'envío de la copia',
       'backup-check': 'comprobación de la copia', 'backup-prune': 'limpieza de copias',
+      'backup-verify': 'verificación de una copia', 'verify-clear': 'borrado de un clon temporal',
       'backup-forget': 'borrado de una copia', 'restore-import': 'importación de una copia',
       restore: 'restauración', 'restore-clear': 'borrado de volúmenes de una restauración',
     } satisfies Record<OperationKind, string>,
@@ -43,6 +44,13 @@ export const es = {
     delete: 'Borrar',
     deleteText: 'Destruye sus instancias y volúmenes, y los datos de los volúmenes.',
     planDelete: 'Planificar borrado',
+    deletion: {
+      backingUp: 'Se está haciendo la última copia antes de borrar el stack. Nada se ha borrado y los servicios siguen en marcha.',
+      destroying: 'El stack se está borrando.',
+      stopped: 'El borrado no se hizo. Nada del stack se ha borrado.',
+      partial: 'El borrado no terminó. Es posible que parte del stack ya no exista. Planifica el borrado de nuevo para terminarlo.',
+      seeOperation: (id: number) => `Ver la operación ${id}`,
+    },
     readFailed: 'No se pudo leer el stack.',
     planFailed: 'No se pudo planificar.',
     secretFailed: 'No se pudo guardar el secreto.',
@@ -114,6 +122,7 @@ export const en: typeof es = {
     operationKinds: {
       apply: 'apply', delete: 'delete', backup: 'backup', 'backup-store': 'backup upload',
       'backup-check': 'backup check', 'backup-prune': 'backup cleanup',
+      'backup-verify': 'backup verification', 'verify-clear': 'delete of a temporary copy',
       'backup-forget': 'backup delete', 'restore-import': 'backup import',
       restore: 'restore', 'restore-clear': 'delete of restore volumes',
     },
@@ -136,6 +145,13 @@ export const en: typeof es = {
     delete: 'Delete',
     deleteText: 'Destroys its instances and volumes, and the data on the volumes.',
     planDelete: 'Plan delete',
+    deletion: {
+      backingUp: 'The last backup is being made before the stack is deleted. Nothing has been deleted and the services keep running.',
+      destroying: 'The stack is being deleted.',
+      stopped: 'The delete did not happen. Nothing of the stack was deleted.',
+      partial: 'The delete did not finish. Part of the stack may be gone. Plan the delete again to finish it.',
+      seeOperation: (id) => `See operation ${id}`,
+    },
     readFailed: 'Could not read the stack.',
     planFailed: 'Could not plan.',
     secretFailed: 'Could not save the secret.',

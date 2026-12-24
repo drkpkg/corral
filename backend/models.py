@@ -11,10 +11,17 @@ from domains.backups.models import (  # noqa: F401
     Restore,
     ScheduledRun,
     Target,
+    Verification,
 )
 from domains.cluster.models import Cluster, PoolBacking  # noqa: F401
 from domains.identity.models import ApiToken, RoleAssignment  # noqa: F401
 from domains.instances.models import InstanceAction  # noqa: F401
 from domains.operations.models import Operation, OperationStep  # noqa: F401
-from domains.stacks.models import Plan, Stack, StackRevision, StackSecret  # noqa: F401
+from domains.stacks.models import (  # noqa: F401
+    Plan,
+    Stack,
+    StackDeletion,
+    StackRevision,
+    StackSecret,
+)
 from infrastructure.database import db  # noqa: F401

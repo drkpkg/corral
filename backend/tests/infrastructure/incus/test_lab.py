@@ -13,7 +13,17 @@ import uuid
 
 import pytest
 
-from infrastructure.incus import IncusClient, Outcome, Owner, OwnershipError, ScopeError, extensions
+from infrastructure.incus import (
+    IncusClient,
+    IncusError,
+    Outcome,
+    Owner,
+    OwnershipError,
+    ScopeError,
+    extensions,
+    global_addresses,
+)
+from infrastructure.incus.ownership import ROLE_KEY
 
 URL = os.environ.get("CORRAL_LAB_INCUS_URL")
 # The pools the tests use. corral-lab-2 has `default` (disk) and `looppool`; a member set up by
@@ -129,6 +139,34 @@ def test_an_unmanaged_instance_is_refused(incus, stack):
         incus._request("DELETE", f"/1.0/instances/{name}", scope=scope)
 
 
+def test_an_ephemeral_instance_goes_as_it_stops_and_its_commands_with_it(incus, stack):
+    """On each member: the temporary copies of a backup's verification depend on it."""
+    owner = Owner(stack=stack, revision=1, service="temp")
+    for member in incus.members():
+        scope = incus.scope("default", target=member["server_name"])
+        name = _name("lab-temp")
+        made = incus.create_instance(scope, owner, name, source=IMAGE, ephemeral=True)
+        assert incus.wait(made, timeout=120).outcome is Outcome.SUCCESS
+        try:
+            assert incus.get_instance(scope, name).data["ephemeral"] is True
+            started = incus.change_instance_state(scope, owner, name, "start")
+            assert incus.wait(started, timeout=60).outcome is Outcome.SUCCESS
+            command = incus.exec(scope, owner, name, ["sleep", "600"])
+            assert incus.find_operation(command.path).is_exec
+            assert [found.id for found in incus.running_on(scope, [name], [])
+                    if found.is_exec] == [command.id]
+            stopped = incus.change_instance_state(scope, owner, name, "stop", force=True)
+            assert incus.wait(stopped, timeout=60).outcome is Outcome.SUCCESS
+            assert incus.find_instance(scope, name) is None
+            assert incus.wait(command, timeout=20).outcome is not Outcome.TIMED_OUT
+            assert incus.running_on(scope, [name], []) == []
+        finally:
+            if incus.find_instance(scope, name):
+                incus.wait(incus.change_instance_state(scope, owner, name, "stop", force=True), 60)
+    time.sleep(10)
+    assert incus.find_operation(command.path) is None
+
+
 def test_a_finished_operation_vanishes_and_reads_as_unknown(incus, stack):
     scope = incus.scope("default")
     owner = Owner(stack=stack, revision=1, service="op")
@@ -193,7 +231,8 @@ def test_files_exec_state_and_profiles_on_a_running_instance(incus, stack):
     name = _name("lab-files")
     network = next(n["name"] for n in incus._call("GET", "/1.0/networks", scope=scope,
                                                   params={"recursion": 1}).data
-                   if n.get("managed") and n.get("type") == "bridge")
+                   if n.get("managed") and n.get("type") == "bridge"
+                   and ROLE_KEY not in n["config"])
     assert incus.network(scope, network).data["type"] == "bridge"
     devices = {"root": {"type": "disk", "path": "/", "pool": POOL, "size": "2GiB"},
                "eth0": {"type": "nic", "name": "eth0", "network": network}}
@@ -455,3 +494,80 @@ def test_a_running_import_is_found_by_its_volume_and_holds_a_delete_until_it_end
                                   (name, current)):
                 if incus.find_volume(scope, POOL, volume) is not None:
                     incus.delete_volume(scope, owner, POOL, volume)
+
+
+def test_a_network_and_its_rules_are_made_on_every_member_and_replaced(incus):
+    """What a temporary copy of a stack runs on (ADR 0020, "As built: step 5"), under a name of
+    its own: the real one may be in use."""
+    scope, name, role = incus.scope("default"), "lab-iso0", "lab"
+    members = sorted(m["server_name"] for m in incus.members())
+    rule = {"action": "allow", "destination": "10.0.0.0/8", "state": "enabled"}
+    try:
+        incus.create_network(scope, name, role, description="corral's lab test",
+                             config={"ipv4.address": "auto", "ipv6.address": "none"})
+        made = incus.network(scope, name)
+        assert sorted(made.data["locations"]) == members and made.data["status"] == "Created"
+        assert "/" in made.config["ipv4.address"] and made.config[ROLE_KEY] == role
+        incus.create_network(scope, name, role, description="", config={})      # it is there
+        for egress in ([rule], [{**rule, "action": "drop"}, rule]):
+            incus.put_network_acl(scope, name, role, egress=egress, ingress=[], description="d")
+            held = incus.find_network_acl(scope, name)
+            assert [r["action"] for r in held.data["egress"]] == [r["action"] for r in egress]
+            assert held.config == {ROLE_KEY: role}
+        incus.replace_network(scope, name, role, {"security.acls": name, "ipv4.nat": "false"})
+        config = incus.network(scope, name).config
+        assert (config["security.acls"], config["ipv4.nat"]) == (name, "false")
+        assert config["ipv4.address"] == made.config["ipv4.address"]
+        with pytest.raises(OwnershipError):
+            incus.replace_network(scope, name, "other", {"ipv4.nat": "true"})
+    finally:
+        for path in (f"/1.0/networks/{name}", f"/1.0/network-acls/{name}"):
+            try:
+                incus._call("DELETE", path, scope=scope, timeout=60)
+            except IncusError as error:
+                print("left behind?", path, error)
+    assert incus.find_network(scope, name) is None
+
+
+@pytest.mark.parametrize("type_", ["container", "virtual-machine"])
+def test_a_port_is_opened_from_inside_an_instance_on_every_member(incus, stack, type_):
+    """LLMNR, which the Debian image's systemd-resolved listens on."""
+    port = 5355
+    for member in [m["server_name"] for m in incus.members()]:
+        scope = incus.scope("default", target=member)
+        owner, name = Owner(stack=stack, revision=1, service="probe"), _name("lab-port")
+        network = next(n["name"] for n in incus.networks(incus.scope("default"))
+                       if n.get("managed") and n.get("type") == "bridge"
+                       and ROLE_KEY not in n["config"])
+        operation = incus.create_instance(
+            scope, owner, name, source=IMAGE, profiles=[], type_=type_,
+            config={"limits.memory": "512MiB"}, devices={
+                "root": {"type": "disk", "path": "/", "pool": POOL, "size": "4GiB"},
+                "eth0": {"type": "nic", "name": "eth0", "network": network}})
+        assert incus.wait(operation, timeout=300).outcome is Outcome.SUCCESS
+        try:
+            assert incus.wait(incus.change_instance_state(scope, owner, name, "start"),
+                              timeout=60).outcome is Outcome.SUCCESS
+            said, address = "", None
+            for _ in range(60):
+                address = next((a for a in global_addresses(incus.instance_state(scope, name))
+                                if ":" not in a), None)
+                try:
+                    if address:
+                        incus.port_forward(scope, owner, name, address, port).close()
+                        said = "open"
+                        break
+                except IncusError as error:
+                    said = str(error)
+                time.sleep(1)
+            assert said == "open", (member, address, said)
+            incus.port_forward(scope, owner, name, "127.0.0.1", port).close()
+            with pytest.raises(IncusError, match="refused"):
+                incus.port_forward(scope, owner, name, address, 9)
+            for other in ("10.44.0.11", "10.44.0.12"):
+                with pytest.raises(ScopeError):
+                    incus.port_forward(scope, owner, name, other, 8443)
+            assert incus.running_on(scope, [name], []) == []
+        finally:
+            incus.wait(incus.change_instance_state(scope, owner, name, "stop", force=True), 60)
+            incus.wait(incus.delete_instance(scope, owner, name), 60)

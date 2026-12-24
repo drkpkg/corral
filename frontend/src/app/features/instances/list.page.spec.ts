@@ -10,7 +10,7 @@ import { InstanceListPage } from './list.page';
 function row(name: string): InstanceRow {
   return {
     key: `default/${name}`,
-    inventory: { project: 'default', name, member: 'gb', type: 'container', status: 'Stopped', image: null, limits: {}, stack: null, managed: false, networks: [] },
+    inventory: { project: 'default', name, member: 'gb', type: 'container', status: 'Stopped', image: null, limits: {}, stack: null, managed: false, networks: [], copy_of: null },
     live: null, cpuPercent: null, memoryUsed: null, memoryLimit: null, unlimitedMemory: true, addresses: [],
   };
 }
@@ -54,6 +54,16 @@ describe('the instance list', () => {
     await new Promise((resolve) => setTimeout(resolve));
     await fixture.whenStable();
   }
+
+  it('only shows a temporary copy, with a link to the stack it copies', async () => {
+    const copy = row('shop-web-v1');
+    store.instanceRows.set([{ ...copy, inventory: { ...copy.inventory, managed: true, stack: 'c1', copy_of: { id: 's1', name: 'shop' } } }]);
+    await settle();
+    const cells = page.querySelector('corral-instance-table tbody tr')!;
+    expect(cells.querySelector('a[href="/stacks/shop"]')).not.toBeNull();
+    expect(cells.querySelectorAll('button, input').length).toBe(0);
+    store.instanceRows.set([row('web')]);
+  });
 
   it('keeps the delete dialog busy until the list was read again', async () => {
     api.instanceDelete.mockResolvedValue({ outcome: 'failed', message: 'Instance is busy' });

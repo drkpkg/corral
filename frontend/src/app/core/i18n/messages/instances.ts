@@ -33,7 +33,6 @@ export const es = {
     recreates: ', que la volvería a crear: se borra con el stack.',
     stackInstances: 'Instancias del stack:',
     plan: 'Planificar borrado del stack',
-    planFailed: 'No se pudo planificar el borrado.',
   },
   table: {
     search: 'Buscar instancias',
@@ -136,7 +135,6 @@ export const en: typeof es = {
     recreates: ', which would create it again: it is deleted with the stack.',
     stackInstances: 'Instances of the stack:',
     plan: 'Plan the stack’s deletion',
-    planFailed: 'Could not plan the deletion.',
   },
   table: {
     search: 'Search instances',

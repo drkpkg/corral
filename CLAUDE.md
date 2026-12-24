@@ -52,7 +52,10 @@ Built so far:
   stopped. The replaced ones are kept until a plan deletes them.
 - scheduled backups (ADR 0020, step 4): `backups` in a manifest, kept by a clock in
   `corral-worker` (`domains/backups/clock.py`), with `pre` commands, retention, the weekly prune
-  and the scheduled check. `verify.restore` and the backup before a delete are step 5, not built.
+  and the scheduled check.
+- verification by restore (ADR 0020, step 5): the newest backup started as an isolated, temporary
+  copy of the stack (`domains/backups/verify.py`), and a last backup before a stack is deleted
+  (`domains/stacks/deletion.py`).
 
 The measurements are in `lab/README.md`. The order of the remaining work for the first install is
 the "First install" section of PLAN.md.
@@ -84,6 +87,12 @@ tests start throwaway realms.
 - **A restore's volumes carry `user.corral.restore` or `user.corral.replaced`**, and its steps
   reach one only through an owner that names the restore. An apply plan is refused while a volume
   carries the first, and counts neither as the stack's.
+- **A stack's temporary copy carries its own id and `user.corral.copy`**, and its steps reach it
+  only through an owner that names both. Every direct write to one is refused (ADR 0020).
+- **No service of a copy starts until the canary has answered**, and an answer that is not
+  understood stops the copy. Incus shows a network's rules even when none is in force (ADR 0020).
+- **Every instance of a copy is ephemeral**, so that a member that is restored after an evacuation
+  cannot start one (ADR 0020).
 - **Nothing is deleted under a running import**, and an import that ended well counts only once
   its volume is read (ADR 0020).
 - **Every destructive Incus call re-reads the object's `user.corral.*` keys** and refuses when

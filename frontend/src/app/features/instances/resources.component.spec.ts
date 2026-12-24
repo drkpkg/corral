@@ -10,7 +10,7 @@ function detail(config: Record<string, string>): InstanceDetail {
     project: 'default', name: 'web', type: 'container', status: 'Running', member: 'gb', description: '',
     created_at: '2026-12-01T12:00:00Z', managed: false, stack: null, image: null, config, environment_keys: [],
     devices: {}, own_devices: [], profiles: [], state: {} as InstanceDetail['state'], snapshots: [], backups: [],
-    warnings: [], displays: [],
+    warnings: [], displays: [], copy_of: null,
   };
 }
 

@@ -1,11 +1,11 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
 
-import { ScheduledRun, StackSchedule } from '../../core/api-types';
+import { ScheduledRun, StackCopy, StackSchedule } from '../../core/api-types';
 import { t } from '../../core/i18n';
 import { firstLine, formatAbsolute, formatInZone } from '../../shared/format';
 import { CORRAL_UI } from '../../shared/ui';
-import { commandLine, retentionLine, shownWaiting } from './schedule';
+import { commandLine, retentionLine, shownAttention, shownWaiting } from './schedule';
 
 /**
  * A stack's `backups` as its applied revision declares them, with what is wrong, what is due next
@@ -21,8 +21,8 @@ import { commandLine, retentionLine, shownWaiting } from './schedule';
     @let s = schedule();
     <corral-card [heading]="t().backups.schedule.title" [tip]="t().backups.schedule.tip" [padded]="false">
       <div class="flex flex-col gap-4 px-5 py-4">
-        @if (s.attention; as attention) {
-          <corral-alert tone="danger" [heading]="t().backups.schedule.attention[attention.kind]">
+        @if (attention(); as attention) {
+          <corral-alert [tone]="attention.kind === 'copy-left' ? 'warning' : 'danger'" [heading]="t().backups.schedule.attention[attention.kind]">
             <span class="min-w-0 break-words">{{ firstLine(attention.reason) }}</span>
             @if (attention.operation !== null) {
               <a [routerLink]="['/operations', attention.operation]" class="underline">{{ t().backups.schedule.seeOperation(attention.operation) }}</a>
@@ -47,6 +47,14 @@ import { commandLine, retentionLine, shownWaiting } from './schedule';
           </corral-alert>
         }
 
+        @if (s.verify.level === 'verified' && s.verify.blocked.length) {
+          <corral-alert tone="warning" [heading]="t().backups.schedule.blocked">
+            @for (reason of s.verify.blocked; track $index) {
+              <p class="basis-full break-words">{{ reason }}</p>
+            }
+          </corral-alert>
+        }
+
         <dl class="grid gap-4 text-small sm:grid-cols-2 lg:grid-cols-3">
           <div>
             <dt class="flex h-5 items-center text-meta text-muted uppercase">{{ t().backups.schedule.when }}</dt>
@@ -66,6 +74,7 @@ import { commandLine, retentionLine, shownWaiting } from './schedule';
             <dt class="flex h-5 items-center text-meta text-muted uppercase">{{ t().backups.schedule.check }}<corral-tip [text]="t().backups.schedule.checkTip" /></dt>
             <dd class="flex flex-col items-start gap-1">
               <code>{{ s.check.schedule }}</code>
+              <span class="text-muted">{{ t().backups.schedule.levels[s.verify.blocked.length ? 'readable' : s.verify.level] }}</span>
               @if (s.check.next_at; as next) {
                 <time class="text-muted" [attr.datetime]="next" [title]="absolute(next)">{{ t().backups.schedule.next(at(next)) }}</time>
               }
@@ -94,6 +103,10 @@ import { commandLine, retentionLine, shownWaiting } from './schedule';
                 <span class="text-muted">{{ t().backups.schedule.never }}</span>
               }
             </dd>
+          </div>
+          <div>
+            <dt class="flex h-5 items-center text-meta text-muted uppercase">{{ t().backups.schedule.beforeDelete }}</dt>
+            <dd>{{ s.verify.before_delete ? t().backups.schedule.beforeDeleteOn : t().backups.schedule.beforeDeleteOff }}</dd>
           </div>
           @if (s.pre.length) {
             <div class="sm:col-span-2 lg:col-span-3">
@@ -154,7 +167,10 @@ export class BackupScheduleComponent {
 
   readonly schedule = input.required<StackSchedule>();
   readonly runs = input<ScheduledRun[]>([]);
+  /** The stack's temporary copy, which the page shows apart. */
+  readonly copy = input<StackCopy | null>(null);
 
+  protected readonly attention = computed(() => shownAttention(this.schedule(), this.copy()));
   protected readonly waiting = computed(() => shownWaiting(this.schedule()));
   protected readonly retention = computed(() => retentionLine(this.schedule().retention));
 

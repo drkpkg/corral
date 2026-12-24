@@ -24,7 +24,7 @@ def enable(member: str, principal: str) -> Plan:
         raise ProblemDetailError(422, "Member name", f"{member!r} does not derive a stack name.")
     stacks.store_revision(name, template.manifest(member), f"the ingress of {member}",
                           principal, role=template.ROLE)
-    return stacks.make_plan(name, "apply", principal)
+    return stacks.make_plan(name, principal)
 
 
 CA_ROOT = "/data/caddy/pki/authorities/local/root.crt"

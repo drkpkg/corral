@@ -63,7 +63,7 @@ function detail(): InstanceDetail {
       status: 'Running', pid: 1, processes: 17, cpu_usage_ns: 0, memory_usage: 0, memory_peak: 0, memory_total: 0,
       disk: { root: 4 * GiB }, network: {},
     },
-    snapshots: [], backups: [], warnings: [], displays: [],
+    snapshots: [], backups: [], warnings: [], displays: [], copy_of: null,
   };
 }
 
@@ -118,6 +118,21 @@ describe('the instance summary', () => {
     const term = [...page.querySelectorAll('dt')].find((dt) => dt.textContent?.trim() === label)!;
     return term.nextElementSibling!.textContent!.trim();
   }
+
+  it('offers no action, terminal or files on a temporary copy', async () => {
+    const actions = () => page.querySelectorAll('header button, header a[target=_blank]').length;
+    const files = () => [...page.querySelectorAll('[role=tab]')].some((tab) => tab.textContent?.includes(t().instance.tabs.files));
+    expect([actions() > 0, files()]).toEqual([true, true]);
+    api.instance.mockResolvedValue({ ...detail(), managed: true, stack: { id: 'c1', name: null }, copy_of: { id: 's1', name: 'shop' } });
+    fixture.destroy();
+    fixture = TestBed.createComponent(InstancePage);
+    fixture.componentRef.setInput('project', 'default');
+    fixture.componentRef.setInput('name', 'shop-web-v1');
+    page = fixture.nativeElement;
+    await settle();
+    expect(page.querySelector('header a[href="/stacks/shop"]')).not.toBeNull();
+    expect([actions(), files()]).toEqual([0, false]);
+  });
 
   it('greys the root disk card and drops the live process count once the last sample is old', async () => {
     const disk = page.querySelectorAll('corral-metric-card')[2];

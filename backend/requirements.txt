@@ -10,6 +10,8 @@ alembic==1.20.0
 psycopg2-binary==2.9.9
 redis==5.0.1
 httpx==0.28.1
+# What httpx runs on. A port-forward's stream is httpcore's, and raises its errors.
+httpcore==1.0.9
 # Manifests (ADR 0004): YAML in, checked against schema/stack.v1.json.
 PyYAML==6.0.3
 jsonschema==4.26.0

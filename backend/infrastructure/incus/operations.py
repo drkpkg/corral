@@ -11,6 +11,9 @@ Measured 2026-10-12 (lab/README.md, PLAN 0.7, lab/incus-api-probe.py):
 from dataclasses import dataclass, field
 from enum import Enum
 
+# What Incus calls the operation of a command it runs in an instance.
+EXEC = "Executing command"
+
 
 class Outcome(Enum):
     SUCCESS = "success"
@@ -34,6 +37,13 @@ class Operation:
     description: str = ""
     resources: dict = field(default_factory=dict)
     metadata: dict = field(default_factory=dict)    # an interactive exec's websocket secrets
+    location: str = ""                              # its member, for one read from a list
+
+    @property
+    def is_exec(self) -> bool:
+        """A command in an instance: it lasts as long as the command does, cannot be cancelled, and
+        ends when the instance stops."""
+        return self.description == EXEC
 
 
 @dataclass(frozen=True)

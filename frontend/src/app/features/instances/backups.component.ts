@@ -26,7 +26,7 @@ type InstanceBackup = InstanceDetail['backups'][number];
     <section class="flex flex-col gap-3 rounded-panel border border-line bg-surface p-5">
       <h2 class="text-section">{{ t().instance.backups.title }}</h2>
       <p class="text-small text-muted">{{ t().instance.backups.note }}</p>
-      @if (auth.can('operator')) {
+      @if (auth.can('operator') && !d.copy_of) {
         <form ngNativeValidate class="flex flex-wrap items-start gap-2" (ngSubmit)="create()">
           <corral-field [label]="t().common.name" controlId="backup-name" [hint]="t().common.nameChars">
             <input corralControl id="backup-name" name="backup" class="w-56 font-mono" [(ngModel)]="backupName" />
@@ -57,10 +57,10 @@ type InstanceBackup = InstanceDetail['backups'][number];
               <p class="text-meta text-muted"><span [title]="absolute(b.created_at)">{{ when(b.created_at) }}</span>{{ b.expires_at ? ' · ' + t().instance.expires(absolute(b.expires_at)) : '' }}</p>
             </div>
             <div class="flex gap-2">
-              @if (auth.can('admin')) {
+              @if (auth.can('admin') && !d.copy_of) {
                 <a corralButton size="sm" [href]="exportUrl(b.name)" download>{{ t().common.download }}</a>
               }
-              @if (auth.can('operator')) {
+              @if (auth.can('operator') && !d.copy_of) {
                 <button corralButton="ghost" size="sm" type="button" [disabled]="!!running()" (click)="askDelete(b)">{{ t().common.deleteEllipsis }}</button>
               }
             </div>

@@ -40,7 +40,9 @@ interface ConfigRow {
           <button corralButton size="sm" type="button" (click)="startEditing()">{{ t().common.edit }}</button>
         }
       </div>
-      @if (d.managed) {
+      @if (d.copy_of) {
+        <corral-alert tone="info">{{ t().instance.resources.ofCopy }}</corral-alert>
+      } @else if (d.managed) {
         <corral-alert tone="info">{{ t().instance.resources.managedBy(d.stack?.name ?? '') }}</corral-alert>
       }
       <div>

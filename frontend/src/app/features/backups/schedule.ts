@@ -1,10 +1,10 @@
-import { StackBackupState, StackSchedule } from '../../core/api-types';
+import { BackupAttentionKind, StackBackupState, StackCopy, StackSchedule } from '../../core/api-types';
 import { t } from '../../core/i18n';
 
 /** What a stack's row says of its scheduled backups. A fault wins over what is going on now. */
 export function scheduleStatus(
   state: Pick<StackBackupState, 'attention' | 'running' | 'waiting'>,
-): 'failed' | 'not-started' | 'unreadable' | 'running' | 'waiting' | 'scheduled' {
+): BackupAttentionKind | 'running' | 'waiting' | 'scheduled' {
   if (state.attention) {
     return state.attention.kind;
   }
@@ -22,6 +22,14 @@ export function shownWaiting(state: Pick<StackBackupState, 'attention' | 'waitin
   const { attention, waiting } = state;
   const said = attention?.kind === 'not-started' && (!waiting?.reason || waiting.reason === attention.reason);
   return said ? null : waiting;
+}
+
+/** What is wrong, unless it is the temporary copy left behind and the page already shows that copy. */
+export function shownAttention(
+  state: Pick<StackBackupState, 'attention'>,
+  copy: Pick<StackCopy, 'status'> | null,
+): StackBackupState['attention'] {
+  return state.attention?.kind === 'copy-left' && copy?.status === 'left' ? null : state.attention;
 }
 
 /** "7 diarias, 4 semanales". A key left out keeps none, so it is not listed. */

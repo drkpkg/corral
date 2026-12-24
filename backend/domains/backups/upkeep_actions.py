@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from functools import wraps
 
 from domains.backups import declared, retention, usage
-from domains.backups.models import Backup, Target
+from domains.backups.models import LEVELS, Backup, Target
 from domains.backups.port import (
     BackupEngine,
     EngineError,
@@ -93,7 +93,7 @@ def _expired(stack_id: str, target_id: int, policy: dict) -> list[str]:
         at=(backup.scheduled_for or backup.created_at).astimezone(zone),
         scheduled=backup.scheduled_for is not None,
         # The backup being taken is still `running`, and is complete once it is described.
-        level=backup.status if backup.status in retention.LEVELS else retention.LEVELS[0],
+        level=backup.status if backup.status in LEVELS else LEVELS[0],
         used=backup.id in needed)
         for backup in _backups(stack_id, target_id) if backup.completed], policy)
 

@@ -3,7 +3,7 @@ import { firstLine } from '../../shared/format';
 
 /** All of it is on its target. */
 export function complete(backup: Pick<Backup, 'status'>): boolean {
-  return backup.status === 'stored' || backup.status === 'readable';
+  return backup.status === 'stored' || backup.status === 'readable' || backup.status === 'verified';
 }
 
 /** Its deletion was asked for and ended without removing it. An admin can ask again. */

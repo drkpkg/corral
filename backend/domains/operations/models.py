@@ -33,6 +33,12 @@ class Operation(db.Model):
                           index=True)
     # Every operation of a restore. Only the first one of a plan carries `plan_id`.
     restore_id = db.Column(db.String(36), db.ForeignKey("backup_restore.id"), index=True)
+    # Every operation of a temporary copy: the one that makes it and those that remove it.
+    verification_id = db.Column(db.String(36), db.ForeignKey(
+        "backup_verification.id", ondelete="SET NULL"), index=True)
+    # Every operation of an applied delete plan, its last backup's included.
+    deletion_id = db.Column(db.String(36), db.ForeignKey("stack_deletion.id", ondelete="SET NULL"),
+                            index=True)
     kind = db.Column(db.String(16), nullable=False)             # operations/runner.py JOBS
     status = db.Column(db.String(16), nullable=False, default="pending")
     error = db.Column(db.Text)                                  # redacted

@@ -201,13 +201,6 @@ def _backup_problems(spec: dict) -> list[Problem]:
         if command["service"] not in spec["services"]:
             problems.append(Problem(f"{base}.pre.{index}.service",
                                     f"no service {command['service']!r} is declared"))
-    if verify.get("restore"):
-        problems.append(Problem(f"{base}.verify.restore", "verifying a backup by restoring it "
-                                "comes with ADR 0020, step 5; without it, corral reads the "
-                                "newest backup back"))
-    if "beforeDelete" in verify:
-        problems.append(Problem(f"{base}.verify.beforeDelete", "the backup before a delete "
-                                "comes with ADR 0020, step 5"))
     return problems
 
 

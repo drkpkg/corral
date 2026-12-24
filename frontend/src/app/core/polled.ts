@@ -6,7 +6,7 @@ export const POLL_MS = 1500;
 
 /**
  * One API read, asked again every 1.5 s while what it shows is still changing, and until a first
- * answer arrives.
+ * answer arrives. What it shows can also go out of date at a known time: `again` says when.
  */
 export class Polled<T> {
   readonly view = signal<T | null>(null);
@@ -23,6 +23,8 @@ export class Polled<T> {
     private readonly failed: () => string,
     /** What was changing has finished. */
     private readonly settled: () => void = () => {},
+    /** How long until a view that is not changing has to be read again, in ms. null: never. */
+    private readonly again: (view: T) => number | null = () => null,
   ) {}
 
   async reload(): Promise<void> {
@@ -43,8 +45,9 @@ export class Polled<T> {
     }
     const view = this.view();
     const changing = !!view && this.changing(view);
-    if (changing || !view) {
-      this.timer = setTimeout(() => void this.reload(), POLL_MS);
+    const wait = changing || !view ? POLL_MS : this.again(view);
+    if (wait !== null) {
+      this.timer = setTimeout(() => void this.reload(), wait);
     }
     if (this.wasChanging && !changing) {
       this.settled();

@@ -24,6 +24,7 @@ def rows(stacks_app):
     def rows(*runs, check=None):
         with stacks_app.app_context():
             stack = stacks.find_stack("shop").id
+            db.session.execute(db.delete(ScheduledRun))         # those of the apply
             for values in runs:
                 db.session.add(ScheduledRun(**{"stack_id": stack, "kind": "backup", **values}))
             if check:
@@ -135,7 +136,7 @@ def test_the_list_of_stacks_and_the_stacks_page(api, put, turn):
     assert full["check"]["schedule"] == "0 5 * * 0" and full["check"]["next_at"]
     assert full["check"]["last"] is None and full["prune"]["next_at"]
     every = api.get("/api/v1/backups", headers=VIEWER).get_json()
-    assert every == {"backups": [backup], "time_zone": "UTC"}
+    assert every == {"backups": [backup], "time_zone": "UTC", "copies_left": []}
 
 
 def test_the_page_shows_the_last_runs_and_no_more(rows, api):

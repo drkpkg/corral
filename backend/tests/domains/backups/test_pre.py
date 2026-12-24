@@ -136,7 +136,7 @@ def test_the_value_a_secret_had_before_is_hidden_too(api, put, plan, apply, nigh
     for after, line in (("{generate: {length: 24}}\n", "    token: {provided: true}\n"),
                         ("POSTGRES_DB: shop\n", "        TOKEN: {secret: token}\n")):
         text = text.replace(after, after + line)
-    apply(plan(kind="delete")["id"])
+    apply(plan(kind="delete", last_backup="none")["id"])
 
     def set_token(value):
         assert api.put("/api/v1/stacks/shop/secrets/token", json={"value": value},

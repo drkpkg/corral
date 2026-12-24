@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from domains.operations import runner
 from domains.operations.models import Operation, OperationStep
 from infrastructure.database import db
 from infrastructure.incus import (
@@ -122,7 +123,8 @@ def _redact(text: str, secrets: list[str]) -> str:
 
 def run(operation_id: int, *, actions: dict, incus, extras: dict, settle, secrets=()) -> str:
     """Run every step of an operation that is not done yet, in order. Returns its status.
-    `settle(operation)` is called once the operation's status is final."""
+    `settle(operation)` is called once the operation's status is final, and what follows it is
+    opened with it (`runner.advance`), so a worker that dies here leaves it to be resumed."""
     operation = db.session.get(Operation, operation_id)
     if operation is None or operation.status not in ("pending", "running"):
         return operation.status if operation else "missing"
@@ -177,5 +179,6 @@ def run(operation_id: int, *, actions: dict, incus, extras: dict, settle, secret
                           f"{stopped_by.detail}"
     operation.finished_at = _now()
     settle(operation)
+    runner.advance(operation)
     db.session.commit()
     return operation.status

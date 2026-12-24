@@ -67,7 +67,7 @@ type Snapshot = InstanceDetail['snapshots'][number];
     @let d = detail();
     <section class="flex flex-col gap-3 rounded-panel border border-line bg-surface p-5">
       <h2 class="text-section">{{ t().instance.snapshots.title }}</h2>
-      @if (auth.can('operator')) {
+      @if (auth.can('operator') && !d.copy_of) {
         <!-- Buttons drop by the label's height (20 px and the field's 6 px gap), so they
              line up with the input and not with the hint under it. -->
         <form ngNativeValidate class="flex flex-wrap items-start gap-2" (ngSubmit)="create()">
@@ -115,7 +115,7 @@ type Snapshot = InstanceDetail['snapshots'][number];
           }
         } @else {
           <p class="text-small text-muted">
-            {{ d.config['snapshots.schedule'] ? t().instance.snapshots.everyValue(d.config['snapshots.schedule']) : t().instance.snapshots.unscheduled }}{{ d.config['snapshots.expiry'] ? ' · ' + t().instance.snapshots.expireAfter(d.config['snapshots.expiry']) : '' }}{{ d.managed ? ' · ' + t().instance.snapshots.inManifest : '' }}
+            {{ d.config['snapshots.schedule'] ? t().instance.snapshots.everyValue(d.config['snapshots.schedule']) : t().instance.snapshots.unscheduled }}{{ d.config['snapshots.expiry'] ? ' · ' + t().instance.snapshots.expireAfter(d.config['snapshots.expiry']) : '' }}{{ d.managed && !d.copy_of ? ' · ' + t().instance.snapshots.inManifest : '' }}
           </p>
         }
       </div>
@@ -127,10 +127,10 @@ type Snapshot = InstanceDetail['snapshots'][number];
               <p class="text-meta text-muted"><span [title]="absolute(snap.created_at)">{{ when(snap.created_at) }}</span>{{ snap.expires_at ? ' · ' + t().instance.expires(absolute(snap.expires_at)) : '' }}</p>
             </div>
             <div class="flex gap-2">
-              @if (auth.can('admin')) {
+              @if (auth.can('admin') && !d.copy_of) {
                 <button corralButton size="sm" type="button" (click)="askRestore(snap)">{{ t().instance.snapshots.restoreEllipsis }}</button>
               }
-              @if (auth.can('operator')) {
+              @if (auth.can('operator') && !d.copy_of) {
                 <button corralButton="ghost" size="sm" type="button" [disabled]="!!running()" (click)="askDelete(snap)">{{ t().common.deleteEllipsis }}</button>
               }
             </div>

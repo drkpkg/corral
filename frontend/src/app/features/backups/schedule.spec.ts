@@ -1,10 +1,10 @@
-import { StackBackupState } from '../../core/api-types';
+import { BackupAttentionKind, StackBackupState } from '../../core/api-types';
 import { setLang } from '../../core/i18n';
-import { commandLine, retentionLine, scheduleStatus, shownWaiting } from './schedule';
+import { commandLine, retentionLine, scheduleStatus, shownAttention, shownWaiting } from './schedule';
 
 const due = { due_at: '2026-12-24T07:00:00+00:00', operation: null };
 const waiting = { ...due, reason: 'Recovery key not downloaded', refused: true };
-const attention = (kind: 'failed' | 'not-started', reason: string): StackBackupState['attention'] =>
+const attention = (kind: BackupAttentionKind, reason: string): StackBackupState['attention'] =>
   ({ kind, reason, at: due.due_at, operation: null });
 
 describe('the scheduled backups of a stack', () => {
@@ -20,6 +20,14 @@ describe('the scheduled backups of a stack', () => {
     // An earlier fault says nothing of the run that waits now.
     expect(shownWaiting({ attention: attention('failed', waiting.reason), waiting })).toBe(waiting);
     expect(shownWaiting({ attention: attention('not-started', 'an older reason'), waiting })).toBe(waiting);
+  });
+
+  it('says once that a temporary copy was left behind', () => {
+    const left = { attention: attention('copy-left', 'gb is offline') };
+    expect(shownAttention(left, { status: 'left' })).toBeNull();
+    expect(shownAttention(left, null)).toBe(left.attention);
+    const unverified = { attention: attention('unverified', 'web did not answer') };
+    expect(shownAttention(unverified, { status: 'left' })).toBe(unverified.attention);
   });
 
   it('lists only what the retention keeps', () => {

@@ -1,7 +1,7 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 
-import { Plan } from '../../core/api-types';
+import { LastBackup, Plan } from '../../core/api-types';
 import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { setLang } from '../../core/i18n';
@@ -20,8 +20,12 @@ function plan(kind: Plan['kind']): Plan {
   };
 }
 
+const LAST: LastBackup = {
+  state: 'take', asked: 'verified', manifest: 'verified', by: 'manifest', target: 'nas', backup: null, volumes: ['data'], lost: [], pre: 0,
+};
+
 describe('a plan', () => {
-  const api = { getPlan: vi.fn(), apply: vi.fn(async () => ({ id: 'op1' })) };
+  const api = { getPlan: vi.fn(), plan: vi.fn(), apply: vi.fn(async () => ({ id: 'op1' })) };
   let fixture: ComponentFixture<PlanPage>;
   let page: HTMLElement;
 
@@ -70,6 +74,42 @@ describe('a plan', () => {
     apply.click();
     await settle();
     expect(api.apply).toHaveBeenCalledWith('p1');
+  });
+
+  it('says which last backup a delete takes, and warns beside the name when it is less than the manifest asks', async () => {
+    setLang('en');
+    const beside = () => page.querySelector('form')!.previousElementSibling?.textContent ?? '';
+    await open({ ...plan('delete'), last_backup: LAST });
+    const text = page.querySelector('corral-last-backup')!.textContent;
+    expect(text).toContain('restores it to a temporary copy');
+    expect(beside()).not.toContain('The manifest asks');
+
+    TestBed.resetTestingModule();
+    await open({ ...plan('delete'), last_backup: { ...LAST, state: 'skipped', asked: 'none', by: 'plan' } });
+    expect(page.querySelector('corral-last-backup')!.textContent).toContain('None is taken');
+    expect(beside()).toContain('This plan does not take it');
+
+    TestBed.resetTestingModule();
+    await open({ ...plan('delete'), last_backup: { ...LAST, state: 'none', asked: 'none', manifest: 'none' } });
+    expect(beside()).toContain('without a last backup');
+  });
+
+  it('asks for a lower last backup only when it is chosen, and offers what a refusal leaves', async () => {
+    await open({ ...plan('delete'), last_backup: LAST });
+    const choices = () => [...page.querySelectorAll('corral-last-backup button')] as HTMLButtonElement[];
+    expect(api.plan).not.toHaveBeenCalled();
+    api.plan.mockRejectedValueOnce({ status: 409, error: { title: 'Plan refused', problems: ['nas did not answer'], last_backup: { offers: ['none'] } } });
+    choices()[0].click();
+    await settle();
+    expect(api.plan).toHaveBeenLastCalledWith('shop', 'delete', 'readable');
+    const refusal = page.querySelector('corral-delete-refusal [role=alert]')!;
+    expect(refusal.textContent).toContain('nas did not answer');
+
+    api.plan.mockResolvedValueOnce({ id: 'p2' });
+    (refusal.querySelector('button') as HTMLButtonElement).click();
+    await settle();
+    expect(api.plan).toHaveBeenLastCalledWith('shop', 'delete', 'none');
+    expect(TestBed.inject(Router).navigate).toHaveBeenCalledWith(['/plans', 'p2']);
   });
 
   it('does not call a change of backups no change, and still applies it', async () => {

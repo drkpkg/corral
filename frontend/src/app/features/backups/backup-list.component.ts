@@ -12,11 +12,12 @@ import { CORRAL_UI, Pages, ToastService } from '../../shared/ui';
 import { BackupFeed } from './backup-feed';
 import { BackupProblem, complete, deletionFailed, lostWith, problem } from './backup-rows';
 import { offered } from './restore-map';
+import { VerifyDialogComponent } from './verify-dialog.component';
 
 /** The backups of one stack, or of every stack when `stack` is null (ADR 0020). */
 @Component({
   selector: 'corral-backup-list',
-  imports: [FormsModule, RouterLink, ...CORRAL_UI],
+  imports: [FormsModule, RouterLink, VerifyDialogComponent, ...CORRAL_UI],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block rounded-panel border border-line bg-surface' },
   template: `
@@ -31,6 +32,17 @@ import { offered } from './restore-map';
       <ng-content select="[section-notice]" />
       @if (feed.error()) {
         <corral-alert tone="danger">{{ feed.error() }}</corral-alert>
+      }
+      @for (left of copiesLeft(); track left.id) {
+        <corral-alert tone="warning">
+          <span>{{ t().backups.copy.leftOf(left.stack, left.member, absolute(left.since)) }}</span>
+          @if (left.error) {
+            <span class="min-w-0 break-words">{{ firstLine(left.error) }}</span>
+          }
+          @if (left.operation !== null) {
+            <a [routerLink]="['/operations', left.operation]" class="underline">{{ t().backups.schedule.seeOperation(left.operation) }}</a>
+          }
+        </corral-alert>
       }
     </div>
     @if (rows().length) {
@@ -73,7 +85,10 @@ import { offered } from './restore-map';
                       }
                     }
                     @if (backup.check_error) {
-                      <span class="max-w-80 text-meta break-words whitespace-normal text-danger">{{ t().backups.history.checkFailed(firstLine(backup.check_error)) }}</span>
+                      <span class="max-w-80 text-meta break-words whitespace-normal" [class]="backup.status === 'stored' ? 'text-danger' : 'text-warning'">{{ t().backups.history.checkFailed(firstLine(backup.check_error)) }}</span>
+                    }
+                    @if (backup.verify_error && !backup.verifying) {
+                      <span class="max-w-80 text-meta break-words whitespace-normal text-warning">{{ t().backups.history.verifyFailed(firstLine(backup.verify_error)) }}</span>
                     }
                   </span>
                 </td>
@@ -92,8 +107,12 @@ import { offered } from './restore-map';
                     }
                     @if (checkable(backup)) {
                       <button corralButton="ghost" size="sm" type="button" [busy]="isChecking(backup)"
-                              [disabled]="isChecking(backup)" (click)="check(backup)">
+                              [disabled]="isChecking(backup) || backup.verifying" (click)="check(backup)">
                         {{ isChecking(backup) ? t().backups.checking : t().backups.check }}
+                      </button>
+                      <button corralButton="ghost" size="sm" type="button" [busy]="backup.verifying"
+                              [disabled]="isChecking(backup) || backup.verifying" (click)="verifying.set(backup)">
+                        {{ backup.verifying ? t().backups.history.verifying : t().backups.history.verify }}
                       </button>
                     }
                     @if (backup.deletable && auth.can('admin')) {
@@ -112,6 +131,8 @@ import { offered } from './restore-map';
     } @else if (!feed.error()) {
       <p class="px-5 py-4 text-small text-muted">{{ t().common.loading }}</p>
     }
+
+    <corral-verify-dialog [backup]="verifying()" [feed]="feed" (closed)="verifying.set(null)" />
 
     <corral-dialog [heading]="deleteHeading()" [open]="!!deleting()" [busy]="removing()" (closed)="deleting.set(null)">
       @if (deleting(); as backup) {
@@ -155,13 +176,16 @@ export class BackupListComponent implements OnInit {
   protected readonly feed = new BackupFeed(inject(ApiService), () => this.stack(), () => this.settled.emit());
   protected readonly isChecking = (backup: Backup) => backup.checking || this.feed.asked().has(backup.id);
   protected readonly rows = computed(() => this.feed.view()?.backups ?? []);
+  protected readonly copiesLeft = computed(() => this.feed.view()?.copies_left ?? []);
   protected readonly pages = new Pages(this.rows);
   /** The stack's volumes marked for backup; undefined until read. */
   readonly volumes = computed(() => this.feed.view()?.volumes);
   /** One stack's: what its manifest schedules, null when nothing; undefined until read. */
   readonly schedule = computed(() => this.feed.view()?.schedule);
   readonly runs = computed(() => this.feed.view()?.runs ?? []);
+  readonly copy = computed(() => this.feed.view()?.copy ?? null);
 
+  protected readonly verifying = signal<Backup | null>(null);
   protected readonly deleting = signal<Backup | null>(null);
   protected readonly removing = signal(false);
   protected readonly deleteError = signal('');

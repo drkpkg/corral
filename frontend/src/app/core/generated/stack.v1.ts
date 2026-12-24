@@ -288,7 +288,7 @@ export interface Backups {
     timeout?: string;
   }[];
   /**
-   * When the newest backup is read back and compared with what was stored.
+   * When the newest backup is checked, and how far.
    */
   verify?: {
     /**
@@ -296,12 +296,16 @@ export interface Backups {
      */
     schedule?: string;
     /**
-     * Also restore it to a copy of the stack. Not built yet (ADR 0020, step 5).
+     * Start an isolated temporary copy of the stack from it, whose ready probes must pass. Otherwise it is read back and compared with what was stored.
      */
     restore?: boolean;
     /**
-     * Take a last backup before the stack is deleted. Not built yet (ADR 0020, step 5).
+     * Take a last backup, checked as the scheduled ones are, before the stack is deleted.
      */
     beforeDelete?: boolean;
+    /**
+     * Make the copy although Incus does not say how much room its member has to unpack the backup in.
+     */
+    acceptUnknownSpool?: boolean;
   };
 }

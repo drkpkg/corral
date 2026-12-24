@@ -14,6 +14,7 @@ describe('what the deletion of a backup takes', () => {
   it('says when it is the newest complete one, whatever the order of the list', () => {
     expect(lostWith(latest, [old, latest])).toBe('newest');
     expect(lostWith(old, [old, latest])).toBeNull();
+    expect(lostWith(old, [old, { ...latest, status: 'verified' }])).toBeNull();
   });
 
   it('counts only complete backups of the same stack', () => {

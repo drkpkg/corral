@@ -95,8 +95,8 @@ def put(api):
 
 @pytest.fixture
 def plan(api):
-    def plan(name="shop", kind="apply", expect=201):
-        response = api.post(f"/api/v1/stacks/{name}/plans", json={"kind": kind},
+    def plan(name="shop", kind="apply", expect=201, **body):
+        response = api.post(f"/api/v1/stacks/{name}/plans", json={"kind": kind, **body},
                             headers=OPERATOR)
         assert response.status_code == expect, response.get_json()
         return response.get_json()

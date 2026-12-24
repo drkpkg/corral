@@ -48,21 +48,21 @@ import { AttentionItem, attention } from './attention';
                 @case ('node') {
                   <corral-status-pill kind="member" [status]="item.status" />
                   <div class="flex min-w-0 flex-col">
-                    <span class="text-small font-medium">{{ t().common.node }} <a [routerLink]="['/nodes', item.name]" class="font-mono text-accent hover:underline">{{ item.name }}</a></span>
+                    <span class="text-small font-medium">{{ t().common.node }} <a [routerLink]="item.link" class="font-mono text-accent hover:underline">{{ item.name }}</a></span>
                     <span class="text-meta text-muted break-words">{{ nodeReason(item) }}</span>
                   </div>
                 }
                 @case ('stack') {
                   <corral-status-pill kind="stack" [status]="item.status" />
                   <div class="flex min-w-0 flex-col">
-                    <span class="text-small font-medium">{{ t().dashboard.attention.stack }} <a [routerLink]="['/stacks', item.name]" class="font-mono text-accent hover:underline">{{ item.name }}</a></span>
+                    <span class="text-small font-medium">{{ t().dashboard.attention.stack }} <a [routerLink]="item.link" class="font-mono text-accent hover:underline">{{ item.name }}</a></span>
                     <span class="text-meta text-muted">{{ item.status === 'failed' ? t().dashboard.attention.stackFailed : t().dashboard.attention.stackUnknown }}</span>
                   </div>
                 }
                 @case ('backup') {
                   <corral-status-pill kind="schedule" [status]="item.status" />
                   <div class="flex min-w-0 flex-col">
-                    <span class="text-small font-medium">{{ t().dashboard.attention.backup }} <a [routerLink]="['/stacks', item.name]" class="font-mono text-accent hover:underline">{{ item.name }}</a></span>
+                    <span class="text-small font-medium">{{ t().dashboard.attention.backup }} <a [routerLink]="item.link" class="font-mono text-accent hover:underline">{{ item.name }}</a></span>
                     <span class="text-meta text-muted break-words">{{ item.detail }}</span>
                   </div>
                 }
@@ -155,7 +155,7 @@ export class DashboardPage {
   );
 
   protected readonly attentionItems = computed(() =>
-    attention(this.store.nodes(), this.store.stacks(), this.store.warnings()),
+    attention(this.store.nodes(), this.store.stacks(), this.store.warnings(), this.store.copiesLeft()),
   );
   protected readonly attentionPages = new Pages(this.attentionItems);
 
