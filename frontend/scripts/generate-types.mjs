@@ -20,6 +20,8 @@ const generated = await compile(schema, 'Stack', {
   additionalProperties: false,
   style: { singleQuote: true, printWidth: 100 },
   unknownAny: true,
+  // A bounded list is a plain array: a union of one tuple per length is a thousand lines.
+  maxItems: -1,
 });
 
 if (process.argv.includes('--check')) {

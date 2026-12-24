@@ -1,11 +1,12 @@
 """
 `tcp` and `http` probes, from corral's host to an instance's address on the member bridge
-(docs/manifest.md, "Probes"). `exec` probes go through the Incus API (domains/stacks/actions.py).
+(docs/manifest.md, "Probes"). They mean something only when corral runs on the instance's member;
+domains/stacks/vantage.py decides that. `exec` probes go through the Incus API
+(domains/stacks/actions.py).
 
 A probe has three results. `fail` means the probe ran and the service said no (refused, a wrong
 status). `unknown` means the probe could not run (no route to the bridge, no address), and it is
-never reported as `fail`. In co-located mode corral's host is on the bridge; in `control` mode
-it is not, and these probes are unknown until that mode has its own way in (ADR 0010).
+never reported as `fail`.
 """
 
 import errno
@@ -16,6 +17,17 @@ import httpx
 
 PASS, FAIL, UNKNOWN = "pass", "fail", "unknown"
 _UNREACHABLE = {errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EADDRNOTAVAIL}
+
+
+def on_this_host(address: str) -> bool:
+    """Is `address` one of this host's own? Only a local address can be bound."""
+    try:
+        family = socket.AF_INET6 if ":" in address else socket.AF_INET
+        with socket.socket(family, socket.SOCK_STREAM) as sock:
+            sock.bind((address, 0))
+    except OSError:
+        return False
+    return True
 
 
 def tcp(address: str, port: int, timeout: float = 3.0) -> tuple[str, str]:

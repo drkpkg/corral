@@ -20,16 +20,26 @@ STEP_STATUSES = ("pending", "running", "succeeded", "failed", "unknown", "skippe
 
 
 class Operation(db.Model):
-    """An applied plan: one step per action, run in order by the dispatcher
-    (domains/operations/dispatcher.py). It names its stack and settles the stack's status on
-    every outcome (ADR 0005, rule 6)."""
+    """An applied plan, a backup or a part of a restore: one step per action, run in order by the
+    dispatcher (domains/operations/dispatcher.py). It names its stack and settles the stack's
+    status on every outcome (ADR 0005, rule 6)."""
 
     __tablename__ = "operation"
 
     id = db.Column(db.Integer, primary_key=True)
     stack_id = db.Column(db.String(36), db.ForeignKey("stack.id"), nullable=False, index=True)
-    plan_id = db.Column(db.String(36), db.ForeignKey("plan.id"), nullable=False, unique=True)
-    kind = db.Column(db.String(16), nullable=False)             # apply | delete
+    plan_id = db.Column(db.String(36), db.ForeignKey("plan.id"), unique=True)   # None: a backup
+    backup_id = db.Column(db.String(36), db.ForeignKey("backup.id", ondelete="SET NULL"),
+                          index=True)
+    # Every operation of a restore. Only the first one of a plan carries `plan_id`.
+    restore_id = db.Column(db.String(36), db.ForeignKey("backup_restore.id"), index=True)
+    # Every operation of a temporary copy: the one that makes it and those that remove it.
+    verification_id = db.Column(db.String(36), db.ForeignKey(
+        "backup_verification.id", ondelete="SET NULL"), index=True)
+    # Every operation of an applied delete plan, its last backup's included.
+    deletion_id = db.Column(db.String(36), db.ForeignKey("stack_deletion.id", ondelete="SET NULL"),
+                            index=True)
+    kind = db.Column(db.String(16), nullable=False)             # operations/runner.py JOBS
     status = db.Column(db.String(16), nullable=False, default="pending")
     error = db.Column(db.Text)                                  # redacted
     created_by = db.Column(db.String(255), nullable=False)

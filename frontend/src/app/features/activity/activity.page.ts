@@ -2,12 +2,14 @@ import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, signa
 import { RouterLink } from '@angular/router';
 
 import { apiErrorMessage } from '../../core/api-error';
-import { ActivityEvent, LiveEvent } from '../../core/api-types';
+import { ActivityEvent, LiveEvent, Stack } from '../../core/api-types';
 import { ApiService } from '../../core/api.service';
 import { EventsService } from '../../core/events.service';
 import { t } from '../../core/i18n';
-import { formatAbsolute, formatWhen } from '../../shared/format';
+import { firstLine, formatAbsolute, formatWhen } from '../../shared/format';
+import { principal } from '../../shared/principal';
 import { CORRAL_UI, Pages } from '../../shared/ui';
+import { stackOf } from './stack-link';
 
 /**
  * ActivityTimeline (docs/design.md): what was done, newest first: direct actions on instances
@@ -86,7 +88,13 @@ import { CORRAL_UI, Pages } from '../../shared/ui';
                 } @else if (event.kind === 'member') {
                   <a [routerLink]="['/nodes', event.member]" class="ml-1 font-mono text-accent hover:underline">{{ event.member }}</a>
                 } @else if (event.stack) {
-                  <a [routerLink]="['/stacks', event.stack]" class="ml-1 font-mono text-accent hover:underline">{{ event.stack }}</a>
+                  @let stack = stackOf(event, stacks());
+                  @if (stack && stack.status !== 'deleted') {
+                    <a [routerLink]="['/stacks', event.stack]" class="ml-1 font-mono text-accent hover:underline">{{ event.stack }}</a>
+                  } @else {
+                    <code class="ml-1">{{ event.stack }}</code>
+                    @if (stack) { <corral-badge class="ml-1">{{ t().activity.stackDeleted }}</corral-badge> }
+                  }
                 }
                 <span class="text-muted"> {{ t().common.by(actor(event)) }}</span>
               </span>
@@ -106,6 +114,9 @@ import { CORRAL_UI, Pages } from '../../shared/ui';
 export class ActivityPage {
   private readonly api = inject(ApiService);
   protected readonly events = signal<ActivityEvent[]>([]);
+  /** Empty when they could not be read: the names then have no link. */
+  protected readonly stacks = signal<Stack[]>([]);
+  protected readonly stackOf = stackOf;
   protected readonly loading = signal(false);
   protected readonly error = signal('');
   protected readonly live = inject(EventsService);
@@ -142,7 +153,12 @@ export class ActivityPage {
   protected async load(): Promise<void> {
     this.loading.set(true);
     try {
-      this.events.set((await this.api.activity(200)).events);
+      const [activity, stacks] = await Promise.all([
+        this.api.activity(200),
+        this.api.allStacks().catch(() => ({ stacks: [] })),
+      ]);
+      this.stacks.set(stacks.stacks);
+      this.events.set(activity.events);
       this.error.set('');
     } catch (error) {
       this.error.set(apiErrorMessage(error, t().activity.readFailed));
@@ -154,7 +170,7 @@ export class ActivityPage {
   protected title(event: ActivityEvent): string {
     const words = t().activity;
     if (event.kind === 'operation') {
-      return event.operation_kind === 'delete' ? words.stackDelete : words.stackApply;
+      return words.operationKinds[event.operation_kind!];
     }
     if (event.kind === 'member') {
       const titles: Record<string, string> = words.memberActions;
@@ -171,7 +187,7 @@ export class ActivityPage {
   }
 
   protected actor(event: ActivityEvent): string {
-    return (event.kind === 'operation' ? event.created_by : event.principal) ?? '—';
+    return event.kind === 'operation' ? principal(event.created_by ?? '—') : (event.principal ?? '—');
   }
 
   protected origin(event: ActivityEvent): string {
@@ -179,7 +195,7 @@ export class ActivityPage {
     if (event.kind === 'operation') {
       const statuses: Record<string, string> = words.operationStatus;
       const status = statuses[event.status ?? ''] ?? event.status;
-      return `${words.operation(event.id, status)}${event.error ? ' · ' + event.error : ''}`;
+      return `${words.operation(event.id, status)}${event.error ? ' · ' + firstLine(event.error) : ''}`;
     }
     const outcomes: Record<string, string> = words.outcome;
     const outcome = outcomes[event.outcome ?? ''] ?? event.outcome;

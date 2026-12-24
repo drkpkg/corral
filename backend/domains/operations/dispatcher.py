@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from domains.operations import runner
 from domains.operations.models import Operation, OperationStep
 from infrastructure.database import db
 from infrastructure.incus import (
@@ -61,15 +62,32 @@ class StepContext:
     """What a handler gets. `wait` is the dispatcher's: it records the Incus operation on the step
     and commits, then waits with the step's timeout."""
 
-    def __init__(self, step: OperationStep, incus, extras: dict, previous_operation: str | None):
+    def __init__(self, step: OperationStep, incus, extras: dict, previous_operation: str | None,
+                 secrets=()):
         self.step = step
         self.incus = incus
         self.extras = extras
         self.previous_operation = previous_operation   # recorded by an earlier, interrupted run
         self.deadline = time.monotonic() + step.timeout_seconds
+        self._secrets = [value for value in secrets if value]
 
     def remaining(self) -> float:
         return max(0.0, self.deadline - time.monotonic())
+
+    def redact(self, text: str) -> str:
+        """For what a step stores by itself. The dispatcher redacts the step's result."""
+        return _redact(text, self._secrets)
+
+    def redacted_end(self, text: str, length: int, cut: bool) -> str:
+        """The last `length` characters of a text, shortened only once no secret is left in it.
+        `cut`: it had already lost its beginning. A secret cut there no longer looks like one,
+        so what could be the rest of one goes."""
+        if cut:
+            text = text.lstrip("\ufffd")    # half a character, where the bytes were cut
+            text = text[max((size for value in self._secrets
+                             for size in range(1, min(len(value), len(text)) + 1)
+                             if text.startswith(value[-size:])), default=0):]
+        return self.redact(text)[-length:]
 
     def wait(self, operation: IncusOperation, timeout: float | None = None) -> OperationResult:
         self.step.incus_operation = operation.path or operation.id
@@ -105,7 +123,8 @@ def _redact(text: str, secrets: list[str]) -> str:
 
 def run(operation_id: int, *, actions: dict, incus, extras: dict, settle, secrets=()) -> str:
     """Run every step of an operation that is not done yet, in order. Returns its status.
-    `settle(operation)` is called once the operation's status is final."""
+    `settle(operation)` is called once the operation's status is final, and what follows it is
+    opened with it (`runner.advance`), so a worker that dies here leaves it to be resumed."""
     operation = db.session.get(Operation, operation_id)
     if operation is None or operation.status not in ("pending", "running"):
         return operation.status if operation else "missing"
@@ -133,7 +152,7 @@ def run(operation_id: int, *, actions: dict, incus, extras: dict, settle, secret
         step.finished_at = None
         db.session.commit()
         try:
-            result = action.run(StepContext(step, incus, extras, previous))
+            result = action.run(StepContext(step, incus, extras, previous, secrets))
         except OwnershipError as error:
             result = failed(f"refused by the ownership guard: {error}")
         except ScopeError as error:
@@ -160,5 +179,6 @@ def run(operation_id: int, *, actions: dict, incus, extras: dict, settle, secret
                           f"{stopped_by.detail}"
     operation.finished_at = _now()
     settle(operation)
+    runner.advance(operation)
     db.session.commit()
     return operation.status

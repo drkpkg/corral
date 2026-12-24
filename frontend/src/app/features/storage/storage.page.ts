@@ -113,7 +113,11 @@ const GiB = 2 ** 30;
                   } @empty { <span class="text-muted">{{ dash }}</span> }
                 </td>
                 <td corralTd>
-                  <corral-badge [tone]="volume.managed ? 'accent' : 'neutral'">{{ volume.managed ? t().common.stack : t().storage.unmanaged }}</corral-badge>
+                  @if (volume.copy_of; as original) {
+                    <span class="text-meta text-muted">{{ t().common.copyOf }} <a [routerLink]="['/stacks', original.name]" class="font-mono text-accent hover:underline">{{ original.name }}</a></span>
+                  } @else {
+                    <corral-badge [tone]="volume.managed ? 'accent' : 'neutral'">{{ volume.managed ? t().common.stack : t().storage.unmanaged }}</corral-badge>
+                  }
                 </td>
               </tr>
             } @empty {

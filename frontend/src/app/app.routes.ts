@@ -57,6 +57,16 @@ export const routes: Routes = [
         loadComponent: () => import('./features/storage/storage.page').then((m) => m.StoragePage),
       },
       {
+        path: 'backups',
+        title: 'backups',
+        loadComponent: () => import('./features/backups/backups.page').then((m) => m.BackupsPage),
+      },
+      {
+        path: 'backups/:id/restore',
+        title: 'restore',
+        loadComponent: () => import('./features/backups/restore.page').then((m) => m.RestorePage),
+      },
+      {
         path: 'images',
         title: 'images',
         loadComponent: () => import('./features/images/images.page').then((m) => m.ImagesPage),

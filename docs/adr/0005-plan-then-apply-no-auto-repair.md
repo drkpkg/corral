@@ -44,4 +44,5 @@ The OSaaS reconciler only reports.
 7. **One operation per stack at a time.** Cluster-level work (adding or removing a member, pool
    changes) is serialised with `FOR UPDATE` on the cluster row.
 8. **Delete is backup, verify, destroy**, for any stack that declares backups, and a name is free
-   again only when nothing it names is left.
+   again only when nothing it names is left. It is a chain of operations that all hold the stack. The
+   destroy begins by looking for the last backup on its target (ADR 0020, "As built: step 5").

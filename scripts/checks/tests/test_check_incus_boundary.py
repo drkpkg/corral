@@ -33,3 +33,16 @@ def test_gssapi_outside_the_kerberos_module_is_reported(repo, capsys):
     (repo / "backend" / "domains" / "shortcut_krb.py").write_text("import gssapi\n")
     assert run(check, repo) == 1
     assert "imports gssapi outside" in capsys.readouterr().err
+
+
+def test_only_the_backup_engine_may_run_a_process(repo, capsys):
+    infrastructure = repo / "backend" / "infrastructure"
+    infrastructure.mkdir(exist_ok=True)
+    (infrastructure / "restic.py").write_text("import subprocess\n")
+    assert run(check, repo) == 0
+    (infrastructure / "restic_server.py").write_text("import subprocess\n")
+    (infrastructure / "restic.py").write_text("import os\nimport pty\n\nos.system('restic')\n")
+    assert run(check, repo) == 1
+    err = capsys.readouterr().err
+    assert "restic_server.py:1: imports subprocess" in err
+    assert "restic.py:2: imports pty" in err and "restic.py:4: calls os.system" in err

@@ -7,7 +7,7 @@ and deletes are recorded; browsing is not.
 
 from contextlib import ExitStack
 
-from domains.instances.service import _act, _incus, _record, _target
+from domains.instances.service import _act, _incus, _record, _target, refuse_copy
 from infrastructure.incus import IncusError
 from shared.problem_details import ProblemDetailError
 
@@ -25,6 +25,7 @@ def stat(project: str, name: str, path: str) -> dict:
     path = _path(path)
     with _incus() as incus:
         target = _target(incus, project, name)
+        refuse_copy(target)
         try:
             info = incus.stat_path(target.scope, name, path)
         except IncusError as error:
@@ -41,6 +42,7 @@ def download(project: str, name: str, path: str, principal: str):
     try:
         incus = stack.enter_context(_incus())
         target = _target(incus, project, name)
+        refuse_copy(target)
         try:
             response = incus.open_path(target.scope, name, path)
         except IncusError as error:

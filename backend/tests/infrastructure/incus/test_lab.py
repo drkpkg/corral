@@ -13,7 +13,17 @@ import uuid
 
 import pytest
 
-from infrastructure.incus import IncusClient, Outcome, Owner, OwnershipError, ScopeError, extensions
+from infrastructure.incus import (
+    IncusClient,
+    IncusError,
+    Outcome,
+    Owner,
+    OwnershipError,
+    ScopeError,
+    extensions,
+    global_addresses,
+)
+from infrastructure.incus.ownership import ROLE_KEY
 
 URL = os.environ.get("CORRAL_LAB_INCUS_URL")
 # The pools the tests use. corral-lab-2 has `default` (disk) and `looppool`; a member set up by
@@ -73,7 +83,8 @@ def test_unknown_project_and_member_are_refused(incus):
 
 
 def test_a_stack_lifecycle_with_the_guard_in_the_way(incus, stack):
-    scope = incus.scope("default")
+    # One member, as corral does: untargeted, the volume and the instance may land on two.
+    scope = incus.scope("default", target=incus.members()[0]["server_name"])
     volume, web = _name("lab-data"), _name("lab-web")
     data_owner = Owner(stack=stack, revision=1, volume="data")
     web_owner = Owner(stack=stack, revision=1, service="web")
@@ -126,6 +137,34 @@ def test_an_unmanaged_instance_is_refused(incus, stack):
         assert incus.find_instance(scope, name) is not None
     finally:
         incus._request("DELETE", f"/1.0/instances/{name}", scope=scope)
+
+
+def test_an_ephemeral_instance_goes_as_it_stops_and_its_commands_with_it(incus, stack):
+    """On each member: the temporary copies of a backup's verification depend on it."""
+    owner = Owner(stack=stack, revision=1, service="temp")
+    for member in incus.members():
+        scope = incus.scope("default", target=member["server_name"])
+        name = _name("lab-temp")
+        made = incus.create_instance(scope, owner, name, source=IMAGE, ephemeral=True)
+        assert incus.wait(made, timeout=120).outcome is Outcome.SUCCESS
+        try:
+            assert incus.get_instance(scope, name).data["ephemeral"] is True
+            started = incus.change_instance_state(scope, owner, name, "start")
+            assert incus.wait(started, timeout=60).outcome is Outcome.SUCCESS
+            command = incus.exec(scope, owner, name, ["sleep", "600"])
+            assert incus.find_operation(command.path).is_exec
+            assert [found.id for found in incus.running_on(scope, [name], [])
+                    if found.is_exec] == [command.id]
+            stopped = incus.change_instance_state(scope, owner, name, "stop", force=True)
+            assert incus.wait(stopped, timeout=60).outcome is Outcome.SUCCESS
+            assert incus.find_instance(scope, name) is None
+            assert incus.wait(command, timeout=20).outcome is not Outcome.TIMED_OUT
+            assert incus.running_on(scope, [name], []) == []
+        finally:
+            if incus.find_instance(scope, name):
+                incus.wait(incus.change_instance_state(scope, owner, name, "stop", force=True), 60)
+    time.sleep(10)
+    assert incus.find_operation(command.path) is None
 
 
 def test_a_finished_operation_vanishes_and_reads_as_unknown(incus, stack):
@@ -192,7 +231,8 @@ def test_files_exec_state_and_profiles_on_a_running_instance(incus, stack):
     name = _name("lab-files")
     network = next(n["name"] for n in incus._call("GET", "/1.0/networks", scope=scope,
                                                   params={"recursion": 1}).data
-                   if n.get("managed") and n.get("type") == "bridge")
+                   if n.get("managed") and n.get("type") == "bridge"
+                   and ROLE_KEY not in n["config"])
     assert incus.network(scope, network).data["type"] == "bridge"
     devices = {"root": {"type": "disk", "path": "/", "pool": POOL, "size": "2GiB"},
                "eth0": {"type": "nic", "name": "eth0", "network": network}}
@@ -260,3 +300,274 @@ def test_an_image_is_pulled_ahead_of_a_create_and_deleted(incus):
         assert pulled[0]["cached"] is False
         result = incus.wait(incus.delete_image(scope, pulled[0]["fingerprint"]), 60)
         assert result.outcome is Outcome.SUCCESS, result.error
+
+
+def test_a_volume_is_snapshotted_copied_and_exported_whole_on_every_member(incus, stack):
+    """What a backup does (ADR 0020). The export of a member is asked through whichever address
+    the client has, so with two members one of them is read through the other."""
+    from domains.backups import archive
+    from infrastructure.incus.ownership import BACKUP_KEY, STACK_KEY
+    owner, copier = Owner(stack=stack, revision=1, volume="data"), Owner(
+        stack=stack, revision=1, backup="lab")
+    for member in incus.members():
+        scope = incus.scope("default", target=member["server_name"])
+        name, copy = _name("lab-vol"), _name("lab-copy")
+        incus.create_volume(scope, owner, POOL, name, size="64MiB")
+        try:
+            assert incus.wait(incus.snapshot_volume(scope, owner, POOL, name, "s1"),
+                              60).outcome is Outcome.SUCCESS
+            assert incus.volume_snapshots(scope, POOL, name) == ["s1"]
+            assert incus.wait(incus.copy_volume_snapshot(scope, copier, POOL, name, "s1", copy),
+                              120).outcome is Outcome.SUCCESS
+            config = incus.get_volume(scope, POOL, copy).config
+            assert config[STACK_KEY] == stack and config[BACKUP_KEY] == "lab"
+            assert "user.corral.volume" not in config
+            assert archive.copy(incus.export_volume(scope, copier, POOL, copy)).bytes > 1024
+            with pytest.raises(OwnershipError):
+                incus.delete_volume(scope, Owner(stack=stack, revision=1, backup="other"),
+                                    POOL, copy)
+            assert incus.wait(incus.delete_volume_snapshot(scope, owner, POOL, name, "s1"),
+                              60).outcome is Outcome.SUCCESS
+        finally:
+            if incus.find_volume(scope, POOL, copy) is not None:
+                incus.delete_volume(scope, copier, POOL, copy)
+            incus.delete_volume(scope, owner, POOL, name)
+
+
+def test_a_restores_volume_is_imported_cut_renamed_and_retagged_on_every_member(incus, stack):
+    """What a restore does (ADR 0020, "As built: step 3"): a volume from the archive of an
+    export, under the restore's keys; an upload whose body stops; the two renames; the retag."""
+    from domains.backups import archive, rewrite
+    from infrastructure.incus import PreconditionFailed
+    from infrastructure.incus.ownership import PREFIX, REPLACED_KEY, RESTORE_KEY
+    current = Owner(stack=stack, revision=1, volume="data")
+    copier = Owner(stack=stack, revision=1, backup="lab")
+    arriving = Owner(stack=stack, revision=2, restore="lab-r", role="data")
+    aside = Owner(stack=stack, revision=1, replaced="lab-r", role="data")
+    for member in incus.members():
+        scope = incus.scope("default", target=member["server_name"])
+        name, copy, incoming, kept = (_name(p) for p in ("lab-vol", "lab-copy", "lab-in",
+                                                       "lab-kept"))
+        # A member's own server keys, where `storage.backups_volume` would be, are that member's.
+        own = incus.server_config(incus.member_scope(member["server_name"]))
+        assert own["cluster.https_address"] in member["url"]
+        incus.create_volume(scope, current, POOL, name, size="64MiB")
+        try:
+            assert incus.wait(incus.snapshot_volume(scope, current, POOL, name, "s1"),
+                              60).outcome is Outcome.SUCCESS
+            assert incus.wait(incus.copy_volume_snapshot(scope, copier, POOL, name, "s1", copy),
+                              120).outcome is Outcome.SUCCESS
+            chunks = list(incus.export_volume(scope, copier, POOL, copy))
+            incus.delete_volume(scope, copier, POOL, copy)
+            assert incus.wait(incus.delete_volume_snapshot(scope, current, POOL, name, "s1"),
+                              60).outcome is Outcome.SUCCESS
+            expected = archive.copy(iter(chunks))
+
+            def body(keys, chunks=chunks, incoming=incoming, expected=expected):
+                return rewrite.stream(iter(chunks), lambda text: rewrite.index(
+                    text, name=incoming, keys=keys, size="32MiB", idmap=None), expected)
+
+            def stops(keys, body=body):
+                """All of the archive but its end, as when the backup's tool fails late."""
+                pieces = list(body(keys))
+                yield from pieces[:-1]
+                raise archive.BrokenArchive("cut on purpose")
+
+            # A body that stops closes the connection, and Incus makes nothing of it.
+            with pytest.raises(archive.BrokenArchive):
+                incus.import_volume(scope, arriving, POOL, incoming, stops)
+            time.sleep(2)
+            assert incus.find_volume(scope, POOL, incoming) is None
+
+            operation = incus.import_volume(scope, arriving, POOL, incoming, body)
+            assert operation.description == "Restoring custom volume backup"
+            assert incus.wait(operation, 120).outcome is Outcome.SUCCESS
+            assert incus.find_volume_import(scope, POOL, incoming) is None      # it has ended
+            made = incus.get_volume(scope, POOL, incoming).config
+            assert {k: v for k, v in made.items() if k.startswith(PREFIX)} == arriving.keys()
+            assert made["size"] == "32MiB"          # the index's, not the source's
+            with pytest.raises(OwnershipError):     # nothing is imported over a name in use
+                incus.import_volume(scope, arriving, POOL, name, body)
+
+            # The swap: the current volume aside, the imported one under its name.
+            incus.rename_volume(scope, current, POOL, name, kept)
+            incus.rename_volume(scope, arriving, POOL, incoming, name)
+            assert incus.find_volume(scope, POOL, incoming) is None
+            with pytest.raises(OwnershipError):     # exact: the kept name still holds `current`
+                incus.retag_volume(scope, arriving, POOL, kept, aside)
+            incus.retag_volume(scope, current, POOL, kept, aside)
+            incus.retag_volume(scope, arriving, POOL, name, current)
+            kept_config = incus.get_volume(scope, POOL, kept).config
+            assert kept_config[REPLACED_KEY] == "lab-r" and "user.corral.volume" not in kept_config
+            assert kept_config["size"] == "64MiB"   # what is not corral's goes back as read
+            placed = incus.get_volume(scope, POOL, name).config
+            assert placed["user.corral.volume"] == "data" and RESTORE_KEY not in placed
+
+            # A write with the ETag of an older read is refused (what makes a retag atomic).
+            path = incus._volume_path(POOL, name)
+            with pytest.raises(PreconditionFailed):
+                incus._call("PUT", path, scope=scope, headers={"If-Match": "stale"},
+                            json={"config": dict(placed), "description": ""})
+        finally:
+            for volume, owners in ((copy, [copier]), (incoming, [arriving]),
+                                   (kept, [aside, current]), (name, [current, arriving])):
+                found = incus.find_volume(scope, POOL, volume)
+                for owner in owners if found is not None else []:
+                    try:
+                        incus.delete_volume(scope, owner, POOL, volume)
+                        break
+                    except OwnershipError:
+                        continue
+
+
+BIG = 700 << 20     # Incus extracts this much for over a second on the lab's members
+
+
+def test_a_running_import_is_found_by_its_volume_and_holds_a_delete_until_it_ends(incus, stack):
+    """An import that no step recorded (ADR 0020, "As built: step 3"). While Incus extracts it,
+    its operation is found by the volume it names, on that member alone. A delete sent meanwhile
+    removes the volume once Incus has unpacked it, and the import still ends well: so an import
+    that ended well is believed only after its volume is read. The operation can stay listed
+    for a moment after the delete was answered (2 of 32 on the lab), so that order is not
+    asserted."""
+    import tarfile
+
+    from domains.backups import archive, rewrite
+    current = Owner(stack=stack, revision=1, volume="data")
+    copier = Owner(stack=stack, revision=1, backup="lab")
+    arriving = Owner(stack=stack, revision=1, restore="lab-r", role="data")
+    members = [member["server_name"] for member in incus.members()]
+    late = f"the import ended before it was looked for: BIG ({BIG} bytes) is too small here"
+    for member in members:
+        scope = incus.scope("default", target=member)
+        name, copy, first, second = (_name(p) for p in ("lab-vol", "lab-copy", "lab-in", "lab-in"))
+        incus.create_volume(scope, current, POOL, name, size="64MiB")
+        try:
+            assert incus.wait(incus.snapshot_volume(scope, current, POOL, name, "s1"),
+                              60).outcome is Outcome.SUCCESS
+            assert incus.wait(incus.copy_volume_snapshot(scope, copier, POOL, name, "s1", copy),
+                              120).outcome is Outcome.SUCCESS
+            small = b"".join(incus.export_volume(scope, copier, POOL, copy))
+            incus.delete_volume(scope, copier, POOL, copy)
+            assert incus.wait(incus.delete_volume_snapshot(scope, current, POOL, name, "s1"),
+                              60).outcome is Outcome.SUCCESS
+            # The same archive with one large file before its end.
+            entry = tarfile.TarInfo(f"{archive.VOLUME}/big")
+            entry.size = BIG
+            header, block = entry.tobuf(tarfile.USTAR_FORMAT), bytes(1 << 20)
+
+            def chunks(small=small, header=header, block=block):
+                yield small[:-1024]
+                yield header
+                for _ in range(BIG >> 20):
+                    yield block
+                yield bytes(1024)
+            expected = archive.copy(chunks())
+
+            def body(incoming, chunks=chunks, expected=expected):
+                return lambda keys: rewrite.stream(chunks(), lambda text: rewrite.index(
+                    text, name=incoming, keys=keys, size="1GiB", idmap=None), expected)
+
+            assert incus.find_volume_import(scope, POOL, first) is None
+            operation = incus.import_volume(scope, arriving, POOL, first, body(first))
+            found = incus.find_volume_import(scope, POOL, first)
+            other = incus.find_volume_import(scope, POOL, first + "x")
+            elsewhere = [incus.find_volume_import(incus.scope("default", target=m), POOL, first)
+                         for m in members if m != member]
+            assert incus.wait(operation, 300).outcome is Outcome.SUCCESS
+            assert found is not None and found.id == operation.id, late
+            assert f"/1.0/storage-pools/{POOL}/volumes/custom/{first}" in {
+                path.partition("?")[0] for path in found.resources["storage_volumes"]}
+            assert other is None and elsewhere == [None] * (len(members) - 1)
+            assert incus.find_volume_import(scope, POOL, first) is None
+            incus.delete_volume(scope, arriving, POOL, first)
+
+            operation = incus.import_volume(scope, arriving, POOL, second, body(second))
+            running = incus.find_volume_import(scope, POOL, second)
+            incus.delete_volume(scope, arriving, POOL, second)
+            assert running is not None, late
+            assert incus.wait(operation, 60).outcome is Outcome.SUCCESS
+            assert incus.find_volume(scope, POOL, second) is None
+            assert incus.find_volume_import(scope, POOL, second) is None
+        finally:
+            for volume, owner in ((copy, copier), (first, arriving), (second, arriving),
+                                  (name, current)):
+                if incus.find_volume(scope, POOL, volume) is not None:
+                    incus.delete_volume(scope, owner, POOL, volume)
+
+
+def test_a_network_and_its_rules_are_made_on_every_member_and_replaced(incus):
+    """What a temporary copy of a stack runs on (ADR 0020, "As built: step 5"), under a name of
+    its own: the real one may be in use."""
+    scope, name, role = incus.scope("default"), "lab-iso0", "lab"
+    members = sorted(m["server_name"] for m in incus.members())
+    rule = {"action": "allow", "destination": "10.0.0.0/8", "state": "enabled"}
+    try:
+        incus.create_network(scope, name, role, description="corral's lab test",
+                             config={"ipv4.address": "auto", "ipv6.address": "none"})
+        made = incus.network(scope, name)
+        assert sorted(made.data["locations"]) == members and made.data["status"] == "Created"
+        assert "/" in made.config["ipv4.address"] and made.config[ROLE_KEY] == role
+        incus.create_network(scope, name, role, description="", config={})      # it is there
+        for egress in ([rule], [{**rule, "action": "drop"}, rule]):
+            incus.put_network_acl(scope, name, role, egress=egress, ingress=[], description="d")
+            held = incus.find_network_acl(scope, name)
+            assert [r["action"] for r in held.data["egress"]] == [r["action"] for r in egress]
+            assert held.config == {ROLE_KEY: role}
+        incus.replace_network(scope, name, role, {"security.acls": name, "ipv4.nat": "false"})
+        config = incus.network(scope, name).config
+        assert (config["security.acls"], config["ipv4.nat"]) == (name, "false")
+        assert config["ipv4.address"] == made.config["ipv4.address"]
+        with pytest.raises(OwnershipError):
+            incus.replace_network(scope, name, "other", {"ipv4.nat": "true"})
+    finally:
+        for path in (f"/1.0/networks/{name}", f"/1.0/network-acls/{name}"):
+            try:
+                incus._call("DELETE", path, scope=scope, timeout=60)
+            except IncusError as error:
+                print("left behind?", path, error)
+    assert incus.find_network(scope, name) is None
+
+
+@pytest.mark.parametrize("type_", ["container", "virtual-machine"])
+def test_a_port_is_opened_from_inside_an_instance_on_every_member(incus, stack, type_):
+    """LLMNR, which the Debian image's systemd-resolved listens on."""
+    port = 5355
+    for member in [m["server_name"] for m in incus.members()]:
+        scope = incus.scope("default", target=member)
+        owner, name = Owner(stack=stack, revision=1, service="probe"), _name("lab-port")
+        network = next(n["name"] for n in incus.networks(incus.scope("default"))
+                       if n.get("managed") and n.get("type") == "bridge"
+                       and ROLE_KEY not in n["config"])
+        operation = incus.create_instance(
+            scope, owner, name, source=IMAGE, profiles=[], type_=type_,
+            config={"limits.memory": "512MiB"}, devices={
+                "root": {"type": "disk", "path": "/", "pool": POOL, "size": "4GiB"},
+                "eth0": {"type": "nic", "name": "eth0", "network": network}})
+        assert incus.wait(operation, timeout=300).outcome is Outcome.SUCCESS
+        try:
+            assert incus.wait(incus.change_instance_state(scope, owner, name, "start"),
+                              timeout=60).outcome is Outcome.SUCCESS
+            said, address = "", None
+            for _ in range(60):
+                address = next((a for a in global_addresses(incus.instance_state(scope, name))
+                                if ":" not in a), None)
+                try:
+                    if address:
+                        incus.port_forward(scope, owner, name, address, port).close()
+                        said = "open"
+                        break
+                except IncusError as error:
+                    said = str(error)
+                time.sleep(1)
+            assert said == "open", (member, address, said)
+            incus.port_forward(scope, owner, name, "127.0.0.1", port).close()
+            with pytest.raises(IncusError, match="refused"):
+                incus.port_forward(scope, owner, name, address, 9)
+            for other in ("10.44.0.11", "10.44.0.12"):
+                with pytest.raises(ScopeError):
+                    incus.port_forward(scope, owner, name, other, 8443)
+            assert incus.running_on(scope, [name], []) == []
+        finally:
+            incus.wait(incus.change_instance_state(scope, owner, name, "stop", force=True), 60)
+            incus.wait(incus.delete_instance(scope, owner, name), 60)

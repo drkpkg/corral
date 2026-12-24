@@ -256,6 +256,22 @@ def test_a_stopped_instance_has_no_terminal(stacks_app, hand):
     assert ws.closed[0] == 4409
 
 
+@pytest.mark.parametrize("page", ["terminal", "vga"])
+def test_a_temporary_copy_has_neither_terminal_nor_console(stacks_app, hand, sim, page):
+    """It is started from a backup to see whether it works, and nobody touches it meanwhile."""
+    from api import instances_api
+    hand["config"] |= {"user.corral.stack": "a-copy", "user.corral.copy": "its-stack"}
+    before = len(sim.sent("POST"))
+    with stacks_app.test_request_context(f"/api/v1/instances/default/dns/{page}",
+                                         base_url="https://localhost",
+                                         headers={"Origin": "https://localhost"}):
+        g.principal = Principal("ana@HOME", "admin", "session")
+        ws = FakeWs()
+        getattr(instances_api, f"instance_{page}")(ws, "default", "dns")
+    assert ws.closed[0] == 4409 and "temporary copy" in ws.closed[1]
+    assert len(sim.sent("POST")) == before
+
+
 def test_freeze_and_unfreeze(api, hand, sim):
     frozen = api.post(f"{BASE}/dns/state", json={"action": "freeze"}, headers=OPERATOR)
     assert frozen.get_json()["outcome"] == "succeeded"

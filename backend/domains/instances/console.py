@@ -38,6 +38,10 @@ def _open(key: tuple, ws) -> _Session | None:
     try:
         incus = stack.enter_context(service._incus())
         target = service._target(incus, project, name)
+        if target.copy_refusal:
+            ws.close(reason=4409, message="a temporary copy has no console")
+            stack.close()
+            return None
         if target.data.get("type") != "virtual-machine":
             ws.close(reason=4422, message="only a virtual machine has a graphical console")
             stack.close()

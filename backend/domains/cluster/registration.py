@@ -19,6 +19,7 @@ from infrastructure.incus import (
     extensions,
     probe_server_certificate,
 )
+from infrastructure.incus.ownership import ROLE_KEY
 from shared.encryption import encrypt
 from shared.problem_details import ProblemDetailError
 
@@ -169,5 +170,9 @@ def _check_in_incus(cluster: Cluster, changes: dict) -> None:
                                              f"{changes['stack_network']} is "
                                              f"{network.data.get('type')}, managed="
                                              f"{network.data.get('managed')}")
+                if network.config.get(ROLE_KEY):
+                    raise ProblemDetailError(422, "Not a network for stacks",
+                                             f"corral keeps {changes['stack_network']} for the "
+                                             f"copies that backups are verified in (ADR 0020)")
         except (IncusError, IncusUnreachable) as error:
             raise ProblemDetailError(502, "Incus could not be read", str(error)) from None

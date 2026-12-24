@@ -32,6 +32,8 @@ if [ -n "$(git status --porcelain)" ]; then
     DEB_VERSION="${DEB_VERSION}.dirty"
 fi
 
+packaging/fetch_restic.sh "${CACHE}/restic"
+
 NODE_IMAGE="node:24-bookworm-slim"
 echo "building the panel in ${NODE_IMAGE}"
 mkdir -p dist/panel

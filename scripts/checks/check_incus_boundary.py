@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """
-Only `backend/infrastructure/incus/` talks to Incus, and nothing in the backend runs a process.
+Only `backend/infrastructure/incus/` talks to Incus, and only the backup engine runs a process.
 
 ADR 0002: corral talks to the REST API with its client certificate, never through the `incus`
 CLI and never through `subprocess`. In OSaaS, secrets passed as `--config environment.K=V` were
 visible in `ps`, and omitting `--project` silently used `default`. This makes the rule structural:
 
 * no backend module outside tests imports `subprocess` or `pty`, or calls `os.system`,
-  `os.popen`, `os.spawn*`, `os.exec*` or `asyncio.create_subprocess_*`;
+  `os.popen`, `os.spawn*`, `os.exec*` or `asyncio.create_subprocess_*`. The one exception is
+  `infrastructure/restic.py` (ADR 0020), which may import `subprocess` and nothing else of these;
 * no backend module outside `infrastructure/incus/` holds an Incus API path (`/1.0`,
   `/1.0/...`) or the Incus unix socket path. Tests are exempt: a test that fakes Incus has to
   name the routes it fakes.
@@ -15,7 +16,8 @@ visible in `ps`, and omitting `--project` silently used `default`. This makes th
   exempt: they make tickets to present.
 
 Negative control: tests/test_check_incus_boundary.py adds a module that imports subprocess and
-one that builds `/1.0/instances` outside the client, and expects both reported.
+one that builds `/1.0/instances` outside the client, and expects both reported. It also expects a
+process run by a module beside the exception to be reported.
 
 Run: make check-incus-boundary
 """
@@ -31,6 +33,7 @@ PROCESS_CALLS = re.compile(r"^(os\.(system|popen|spawn\w*|exec\w*)|"
                            r"asyncio\.create_subprocess_\w+)$")
 INCUS_STRING = re.compile(r"^/1\.0(/|$|\?)|incus/unix\.socket")
 CLIENT_DIR = ("backend", "infrastructure", "incus")
+ENGINE_MODULE = ("backend", "infrastructure", "restic.py")
 KERBEROS_MODULE = ("backend", "infrastructure", "kerberos.py")
 
 
@@ -57,6 +60,8 @@ def main(argv=None) -> int:
             if not in_tests:
                 if isinstance(node, ast.Import):
                     for alias in node.names:
+                        if alias.name == "subprocess" and parts == ENGINE_MODULE:
+                            continue
                         if alias.name.split(".")[0] in PROCESS_MODULES:
                             problems.append(f"{where}: imports {alias.name}")
                 elif isinstance(node, ast.ImportFrom) and node.module \
@@ -80,7 +85,8 @@ def main(argv=None) -> int:
         return 1
     if problems:
         print("check-incus-boundary: only backend/infrastructure/incus/ talks to Incus, "
-              "and nothing runs a process (ADR 0002)\n", file=sys.stderr)
+              "and only infrastructure/restic.py runs a process (ADR 0002, ADR 0020)\n",
+              file=sys.stderr)
         for problem in problems:
             print(f"  {problem}", file=sys.stderr)
         return 1

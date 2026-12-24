@@ -11,19 +11,20 @@ import {
   formatUsedOf,
   formatWhen,
 } from '../../shared/format';
-import { CORRAL_UI, SparklineComponent } from '../../shared/ui';
-import { WarningsComponent } from '../../shared/warnings.component';
+import { CORRAL_UI, Pages, SparklineComponent } from '../../shared/ui';
+import { WarningRowComponent } from '../../shared/warnings.component';
 import { InstanceTableComponent } from '../instances/instance-table.component';
 import { NodeCardComponent } from '../nodes/node-card.component';
+import { AttentionItem, attention } from './attention';
 
 /**
- * The cluster's dashboard (docs/design.md, "06 · Dashboard del clúster"): its capacity, its
- * members, every instance, and the selected one's lines. Live from the monitor (ADR 0016); the
- * inventory refreshes every 15 s.
+ * The cluster's dashboard (docs/design.md, "06 · Dashboard del clúster"): what needs attention,
+ * its capacity, its members, every instance, and the selected one's lines. Live from the monitor
+ * (ADR 0016); the inventory refreshes every 15 s. A sample that is too old greys the cards.
  */
 @Component({
   selector: 'corral-dashboard',
-  imports: [RouterLink, InstanceTableComponent, NodeCardComponent, SparklineComponent, WarningsComponent, ...CORRAL_UI],
+  imports: [RouterLink, InstanceTableComponent, NodeCardComponent, SparklineComponent, WarningRowComponent, ...CORRAL_UI],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <corral-page-header [heading]="t().dashboard.title(store.cluster()?.name ?? '')" [description]="subtitle()">
@@ -37,40 +38,66 @@ import { NodeCardComponent } from '../nodes/node-card.component';
         <button corralButton size="sm" type="button" class="ml-auto" (click)="store.refresh()">{{ t().common.retry }}</button>
       </corral-alert>
     }
-    @for (node of troubled(); track node.name) {
-      <corral-alert [tone]="node.status === 'offline' ? 'danger' : 'warning'"
-                    [heading]="node.status === 'offline' ? t().dashboard.offline(node.name) : node.status === 'unknown' ? t().dashboard.noData(node.name) : t().dashboard.degraded(node.name)">
-        @if (node.status === 'degraded') {
-          <span>{{ t().dashboard.degradedDetail }}</span>
-        }
-        <a routerLink="/nodes" class="ml-auto underline">{{ t().dashboard.viewNode }}</a>
-      </corral-alert>
-    }
-
-    @if (store.warnings(); as w) {
-      @if (w.status === 'unknown') {
-        <corral-alert tone="warning" [heading]="t().dashboard.warningsUnknown">{{ w.reason }}</corral-alert>
-      } @else if (w.warnings.length) {
-        <corral-card [heading]="t().dashboard.warnings">
-          <corral-warnings [warnings]="w.warnings" (changed)="store.warnings.set($event)" />
-        </corral-card>
-      }
+    @if (attentionItems().length) {
+      <corral-card [heading]="t().dashboard.attention.title" [padded]="false">
+        <ul class="divide-y divide-line-soft">
+          @for (item of attentionPages.items(); track item.id) {
+            <li class="grid grid-cols-1 items-start justify-items-start gap-x-3 gap-y-1 px-5 py-2.5 sm:grid-cols-[8rem_minmax(0,1fr)_auto]"
+                [class.opacity-60]="item.level === 'seen'">
+              @switch (item.kind) {
+                @case ('node') {
+                  <corral-status-pill kind="member" [status]="item.status" />
+                  <div class="flex min-w-0 flex-col">
+                    <span class="text-small font-medium">{{ t().common.node }} <a [routerLink]="item.link" class="font-mono text-accent hover:underline">{{ item.name }}</a></span>
+                    <span class="text-meta text-muted break-words">{{ nodeReason(item) }}</span>
+                  </div>
+                }
+                @case ('stack') {
+                  <corral-status-pill kind="stack" [status]="item.status" />
+                  <div class="flex min-w-0 flex-col">
+                    <span class="text-small font-medium">{{ t().dashboard.attention.stack }} <a [routerLink]="item.link" class="font-mono text-accent hover:underline">{{ item.name }}</a></span>
+                    <span class="text-meta text-muted">{{ item.status === 'failed' ? t().dashboard.attention.stackFailed : t().dashboard.attention.stackUnknown }}</span>
+                  </div>
+                }
+                @case ('backup') {
+                  <corral-status-pill kind="schedule" [status]="item.status" />
+                  <div class="flex min-w-0 flex-col">
+                    <span class="text-small font-medium">{{ t().dashboard.attention.backup }} <a [routerLink]="item.link" class="font-mono text-accent hover:underline">{{ item.name }}</a></span>
+                    <span class="text-meta text-muted break-words">{{ item.detail }}</span>
+                  </div>
+                }
+                @case ('warnings') {
+                  <corral-status-pill status="unknown" />
+                  <div class="flex min-w-0 flex-col">
+                    <span class="text-small font-medium">{{ t().dashboard.warnings }}</span>
+                    <span class="text-meta text-muted break-words">{{ item.detail || t().dashboard.attention.warningsUnread }}</span>
+                  </div>
+                }
+                @default {
+                  <corral-warning-row [warning]="item.warning!" (changed)="store.warnings.set($event)" />
+                }
+              }
+            </li>
+          }
+        </ul>
+        <corral-pager [pages]="attentionPages" [label]="t().dashboard.attention.pages" />
+      </corral-card>
     }
 
     <section [attr.aria-label]="t().dashboard.capacity" class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
       @let c = store.capacity();
       <corral-metric-card label="CPU" [state]="metricState(c.cpu)" [value]="used(c.cpu, c.threads).value"
                           [of]="c.threads != null ? t().dashboard.ofThreads(c.threads) : ''"
-                          [share]="share(c.cpu, c.threads)" [note]="partial()" />
+                          [share]="share(c.cpu, c.threads)" [note]="note()" />
       <corral-metric-card [label]="t().dashboard.memory" [state]="metricState(c.memoryUsed)"
                           [value]="bytesOf(c.memoryUsed, c.memoryTotal).value" [of]="bytesOf(c.memoryUsed, c.memoryTotal).of"
-                          [share]="share(c.memoryUsed, c.memoryTotal)" [note]="partial()" />
+                          [share]="share(c.memoryUsed, c.memoryTotal)" [note]="note()" />
       <corral-metric-card [label]="t().dashboard.storage" [state]="metricState(c.storageUsed)"
                           [value]="bytesOf(c.storageUsed, c.storageTotal).value" [of]="bytesOf(c.storageUsed, c.storageTotal).of"
                           [share]="share(c.storageUsed, c.storageTotal)"
-                          [note]="storageNote(share(c.storageUsed, c.storageTotal))" />
+                          [note]="staleNote() || storageNote(share(c.storageUsed, c.storageTotal))" />
       <corral-metric-card [label]="t().dashboard.network" [state]="metricState(c.rx)"
-                          [value]="'↓ ' + bitrate(c.rx)" [of]="'↑ ' + bitrate(c.tx)">
+                          [value]="'↓ ' + bitrate(c.rx)" [of]="'↑ ' + bitrate(c.tx)" [note]="staleNote()">
         <corral-net-chart [rx]="store.networkSeries('rx')" [tx]="store.networkSeries('tx')" [label]="t().dashboard.networkChart" />
       </corral-metric-card>
     </section>
@@ -127,16 +154,23 @@ export class DashboardPage {
     () => this.store.instanceRows().find((r) => r.key === this.selected()) ?? null,
   );
 
-  protected readonly troubled = computed(() =>
-    this.store.nodes().filter((n) => ['offline', 'unknown', 'degraded'].includes(n.status)),
+  protected readonly attentionItems = computed(() =>
+    attention(this.store.nodes(), this.store.stacks(), this.store.warnings(), this.store.copiesLeft()),
   );
+  protected readonly attentionPages = new Pages(this.attentionItems);
 
   protected readonly subtitle = computed(() => {
     const nodes = this.store.nodes().length;
     const instances = this.store.instanceRows().length;
-    const at = this.store.latest()?.at ?? this.store.loadedAt();
+    const at = this.store.sampleAt() ?? this.store.loadedAt();
     return t().dashboard.subtitle(nodes, instances, formatWhen(at));
   });
+
+  /** Under a greyed card: how old its figure is. */
+  protected readonly staleNote = computed(() =>
+    this.store.stale() ? t().common.lastReading(formatWhen(this.store.sampleAt())) : '',
+  );
+  protected readonly note = computed(() => this.staleNote() || this.partial());
 
   protected readonly partial = computed(() => {
     const c = this.store.capacity();
@@ -156,7 +190,17 @@ export class DashboardPage {
     if (value === null) {
       return 'nodata' as const;
     }
+    if (this.store.stale()) {
+      return 'stale' as const;
+    }
     return this.store.capacity().missing.length ? ('partial' as const) : ('ok' as const);
+  }
+
+  protected nodeReason(item: AttentionItem): string {
+    if (item.status === 'degraded') {
+      return t().dashboard.degradedDetail;
+    }
+    return item.detail || (item.status === 'offline' ? t().dashboard.attention.nodeOffline : t().dashboard.attention.nodeUnread);
   }
 
   protected share(used: number | null, total: number | null): number | null {

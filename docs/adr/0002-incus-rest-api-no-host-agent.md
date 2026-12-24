@@ -67,8 +67,9 @@ adapter per version. It asks for capabilities by name and never compares version
   uses a new endpoint or field adds its extension there.
 - **Readers are tolerant**: the client reads the fields it needs and ignores the rest, so a field
   a new release adds breaks nothing.
-- **Raising the pinned version** (ADR 0010) is a step of its own: record fixtures on the lab, run
-  `make test-lab`, and extend the list.
+- **Raising the tested version** (ADR 0010) is a step of its own: record fixtures on the lab, run
+  `make test-lab`, extend the list, and raise `NEWEST_TESTED` in
+  `setup/corral_setup/incus_version.py`.
 
 ## Consequences
 

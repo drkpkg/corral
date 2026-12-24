@@ -43,6 +43,19 @@ Built so far:
 - the panel in Spanish and English, chosen per browser (ADR 0019).
 - the remote image catalog: what images.linuxcontainers.org offers, searched and pulled from the
   Imágenes page (docs/design.md, "Imágenes"). Custom images are a plan with open decisions (PLAN.md).
+- backup targets (ADR 0020, step 1): S3, FTPS and FTP behind `BackupTarget`, tested before they are
+  stored, with the recovery key and the Copias page.
+- backups by hand (ADR 0020, step 2): restic behind `BackupEngine`, a stack's marked volumes
+  frozen, sent and read back, run by `corral-worker-long` on the `long` queue.
+- restore (ADR 0020, step 3): a backup into the same stack or into another, as a plan with a
+  volume map. The volumes are imported while the stack runs and swapped with its services
+  stopped. The replaced ones are kept until a plan deletes them.
+- scheduled backups (ADR 0020, step 4): `backups` in a manifest, kept by a clock in
+  `corral-worker` (`domains/backups/clock.py`), with `pre` commands, retention, the weekly prune
+  and the scheduled check.
+- verification by restore (ADR 0020, step 5): the newest backup started as an isolated, temporary
+  copy of the stack (`domains/backups/verify.py`), and a last backup before a stack is deleted
+  (`domains/stacks/deletion.py`).
 
 The measurements are in `lab/README.md`. The order of the remaining work for the first install is
 the "First install" section of PLAN.md.
@@ -61,6 +74,27 @@ tests start throwaway realms.
 - **Only `backend/infrastructure/incus/` talks to Incus**, over its REST API with the cluster's
   client certificate. Never through the `incus` CLI and never through `subprocess` (ADR 0002). The
   project and the target are injected there, once.
+- **Only `backend/infrastructure/restic.py` runs a process**, and only restic (ADR 0020). Its
+  password goes in the environment and its data through a pipe, never in argv. It gets none of
+  corral's own environment.
+- **An archive from Incus is whole only when corral has seen its end.** Incus answers 200 before
+  it reads the volume (ADR 0020). `domains/backups/archive.py` is the check.
+- **A backup's copies carry `user.corral.backup`**, and its steps reach a volume only through an
+  owner that names the backup. A plan does not count them as the stack's volumes.
+- **An archive sent to Incus ends only when corral has checked it.** Incus extracts a body cut at
+  a file boundary as if it were whole (ADR 0020). `domains/backups/rewrite.py` holds the
+  archive's last blocks until the bytes read are the ones the backup stored.
+- **A restore's volumes carry `user.corral.restore` or `user.corral.replaced`**, and its steps
+  reach one only through an owner that names the restore. An apply plan is refused while a volume
+  carries the first, and counts neither as the stack's.
+- **A stack's temporary copy carries its own id and `user.corral.copy`**, and its steps reach it
+  only through an owner that names both. Every direct write to one is refused (ADR 0020).
+- **No service of a copy starts until the canary has answered**, and an answer that is not
+  understood stops the copy. Incus shows a network's rules even when none is in force (ADR 0020).
+- **Every instance of a copy is ephemeral**, so that a member that is restored after an evacuation
+  cannot start one (ADR 0020).
+- **Nothing is deleted under a running import**, and an import that ended well counts only once
+  its volume is read (ADR 0020).
 - **Every destructive Incus call re-reads the object's `user.corral.*` keys** and refuses when
   they do not name the stack being operated on (ADR 0009).
 - **Names are derived, never typed**, and a new stack's whole derived name set is checked
@@ -94,7 +128,8 @@ tests start throwaway realms.
 - **Secrets travel in request bodies**, never in argv, URLs or logs. Errors that are broadcast
   are redacted.
 - **One web worker** for Socket.IO, with a Redis message queue.
-- **Long work is never on the `operations` queue.**
+- **Long work is never on the `operations` queue.** It goes on `long`, which has its own worker.
+  Which job and queue run an operation kind is one table, `domains/operations/runner.py`.
 - **Whether an operation is being run is its Redis lock's to say** (30 s, renewed), never RQ's
   job status (ADR 0014).
 - **The panel has no inline script or style**: no component `styles`, no `style="..."`, and
@@ -109,6 +144,10 @@ tests start throwaway realms.
   overwrites or removes the file (ADR 0007). Caddy's admin API is never called by corral.
 - **Instances get no profile.** Their devices come from the cluster's stack pool and network and
   from the manifest (ADR 0014).
+- **Modular by design.** What can vary (a backup target, a DNS provider, where a probe runs) is an
+  interface with one adapter per kind, chosen in one place; the domain never branches on the kind.
+  Domain code depends on the interface, and I/O stays in `infrastructure/`. Each module has one
+  reason to change. Add an interface when a second kind exists or is planned, not before.
 
 ## Verifying a change
 

@@ -39,7 +39,7 @@ absent. Every change is shown and confirmed before it runs.
 | --- | --- | --- |
 | OS is Ubuntu 26.04, clock synced, FQDN resolves | continue | refuse, saying what is wrong |
 | Docker on a member | refuse (ADR 0002) | continue |
-| Incus server (`co-located`) | read version and clustering | install at the pinned version |
+| Incus server (`co-located`) | read version and clustering | install the newest tested version the Zabbly repository offers. If it only has newer ones of the same series, ask first. The repository keeps only its last few versions, so an exact pin stopped installing within ten weeks |
 | Incus clustered | register the cluster | standalone with instances: offer `cluster enable` (PLAN 0.9); bare: bootstrap a cluster of one from a preseed |
 | Trust for corral's client certificate | reuse | `co-located`: add it locally; `control`: the operator pastes a trust token made on a member |
 | Bridge network | record it | create it |

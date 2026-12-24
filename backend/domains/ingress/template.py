@@ -10,6 +10,7 @@ Caddy listens on the cluster's ingress ports inside the container, and two proxy
 import re
 
 ROLE = "ingress"
+IMAGE = "docker.io/library/caddy:2"     # Alpine, with BusyBox: also the canary of a verification
 
 TEMPLATE = """\
 # The ingress of member @MEMBER@ (ADR 0007), made by corral. Routes are not written here: each
@@ -26,7 +27,7 @@ spec:
     caddy-data: {size: 1GiB}        # the internal CA and its certificates
   services:
     caddy:
-      image: {oci: docker.io/library/caddy:2}
+      image: {oci: @IMAGE@}
       resources: {cpu: 1, memory: 256MiB, disk: 2GiB}
       mounts:
         - {volume: caddy-data, path: /data}
@@ -67,4 +68,4 @@ def manifest(member: str) -> str:
     name = stack_name(member)
     if name is None:
         raise ValueError(f"member {member!r} does not derive a stack name")
-    return TEMPLATE.replace("@NAME@", name).replace("@MEMBER@", member)
+    return TEMPLATE.replace("@NAME@", name).replace("@MEMBER@", member).replace("@IMAGE@", IMAGE)

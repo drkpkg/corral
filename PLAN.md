@@ -13,8 +13,8 @@ these items in this order, and the rest of the plan keeps its numbering for late
    the measurement that decides whether setup may touch a host that is already in use.
 2. Phase 1: 1.1 (without `frontend/`), 1.2 (the panel form waits for the panel; CLI and
    SPNEGO come first), 1.3, 1.4 and 1.7.
-3. Phase 2: 2.1 to 2.4, plus the CLI part of 2.5. Until phase 6, a manifest that declares
-   `backups` is refused, so 2.4 is a plain destroy.
+3. Phase 2: 2.1 to 2.4, plus the CLI part of 2.5. The backup before a delete came later, with
+   ADR 0020, step 5.
 4. Phase 4: 4.1 and 4.2 in mode `internal`, on the default ingress ports 9080 and 9443.
 5. Phase 3: 3.1 and 3.2 (`recreate` only).
 6. Phase 2.6 (adoption), once plan and apply are trusted on new stacks. Adopt the LAN `dns`
@@ -166,9 +166,7 @@ On 2026-10-13, also the panel part of 2.5 and 2.1's generated TypeScript types. 
 It was exercised in a browser against the lab, from creation to deletion. The editor is a plain
 textarea: schema hints as you type come later.
 
-Still to do:
-- 2.4's backup before delete, which needs phase 6;
-- 2.6.
+2.4's backup before delete was built on 2026-12-23 (ADR 0020, step 5). Still to do: 2.6.
 
 ## Direct instance management (ADR 0015)
 
@@ -250,9 +248,16 @@ booked-against-used view over time.
 
 ## 6. Backups, moves and templates
 
-1. Backups as declared (`pre` hooks, volume export to an S3 target, retention, verification by
-   restore).
-2. Restore into a stack through an explicit volume map.
+Next after the fixes of 2026-12-23, ahead of phase 3 (decided 2026-12-23). corral is a stack
+manager first, so backups start from what a stack declares.
+
+1. Backups as declared, incremental, with restic: ADR 0020 has the design and the build order.
+   Its five steps are built: S3, FTPS and FTP targets, the recovery key, a backup taken by hand and
+   read back, its restore, the schedule with `pre` commands, retention and the weekly prune, and
+   verification in an isolated copy with a last backup before a delete. A stack with a GPU cannot
+   be verified that way.
+2. Restore into a stack through an explicit volume map (ADR 0020). Built on 2026-12-23, into the
+   same stack and into another. Swapping a replaced volume back is not built.
 3. Moving a stack between members (ADR 0008), and member evacuation as a reviewed list of moves.
 4. Templates: parametrised manifests that render into a stack. Odoo becomes one of them.
 

@@ -1,3 +1,5 @@
+import type { OperationKind } from '../../api-types';
+
 /** Activity (features/activity). */
 export const es = {
   title: 'Actividad',
@@ -18,8 +20,15 @@ export const es = {
   noActivity: 'Sin actividad.',
   pages: 'Páginas de actividad',
   readFailed: 'No se pudo leer la actividad.',
-  stackDelete: 'Borrado de stack',
-  stackApply: 'Aplicación de stack',
+  operationKinds: {
+    apply: 'Aplicación de stack', delete: 'Borrado de stack', backup: 'Copia de stack',
+    'backup-store': 'Envío de copia', 'backup-check': 'Comprobación de copia',
+    'backup-prune': 'Limpieza de copias', 'backup-forget': 'Borrado de copia',
+    'backup-verify': 'Verificación de copia', 'verify-clear': 'Borrado de clon temporal',
+    'restore-import': 'Importación de copia', restore: 'Restauración de stack',
+    'restore-clear': 'Borrado de volúmenes de una restauración',
+  } satisfies Record<OperationKind, string>,
+  stackDeleted: 'borrado',
   terminalClosed: 'Terminal cerrada en',
   terminalOpened: 'Terminal abierta en',
   screenClosed: 'Pantalla cerrada en',
@@ -87,8 +96,15 @@ export const en: typeof es = {
   noActivity: 'No activity.',
   pages: 'Activity pages',
   readFailed: 'Could not read the activity.',
-  stackDelete: 'Stack delete',
-  stackApply: 'Stack apply',
+  operationKinds: {
+    apply: 'Stack apply', delete: 'Stack delete', backup: 'Stack backup',
+    'backup-store': 'Backup upload', 'backup-check': 'Backup check',
+    'backup-prune': 'Backup cleanup', 'backup-forget': 'Backup delete',
+    'backup-verify': 'Backup verification', 'verify-clear': 'Delete of a temporary copy',
+    'restore-import': 'Backup import', restore: 'Stack restore',
+    'restore-clear': 'Delete of restore volumes',
+  },
+  stackDeleted: 'deleted',
   terminalClosed: 'Terminal closed on',
   terminalOpened: 'Terminal opened on',
   screenClosed: 'Screen closed on',

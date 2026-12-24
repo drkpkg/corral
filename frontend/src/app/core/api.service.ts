@@ -2,8 +2,15 @@ import { HttpClient } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 
+import { isUnreachable, markUnansweredChange } from './api-error';
 import {
   ActivityEvent,
+  AnyPlan,
+  Backup,
+  BackupTarget,
+  BackupsView,
+  BackupTargetsView,
+  ClearPlan,
   Cluster,
   ConfigKey,
   CreateInstanceResult,
@@ -16,9 +23,11 @@ import {
   InventoryView,
   JoinOptions,
   JoinTicket,
+  LastBackupLevel,
   MemberChanges,
   MemberDetail,
   MembersView,
+  NewBackupTarget,
   NewInstance,
   Operation,
   PathInfo,
@@ -26,8 +35,14 @@ import {
   PoolsView,
   PutStackResult,
   RemoteImagesView,
+  RestoreOptions,
+  RestorePlan,
+  RestoreRequest,
   Revision,
+  SettingValue,
   Stack,
+  StacksView,
+  StackRestores,
   TrustView,
   ValidateResult,
   WarningsView,
@@ -44,11 +59,25 @@ export class ApiService {
     return firstValueFrom(this.http.get<T>(V1 + path));
   }
 
+  /**
+   * A call that changes something. When corral does not answer it, the request may still have
+   * arrived, so the failure is marked and its message says the outcome is unknown.
+   */
   private send<T>(
     method: 'POST' | 'PUT' | 'PATCH' | 'DELETE',
     path: string,
     body: unknown = {},
   ): Promise<T> {
+    return this.ask<T>(method, path, body).catch((error: unknown) => {
+      if (isUnreachable(error)) {
+        markUnansweredChange(error);
+      }
+      throw error;
+    });
+  }
+
+  /** A call with a body that changes nothing, such as a validation. */
+  private ask<T>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body: unknown = {}): Promise<T> {
     return firstValueFrom(this.http.request<T>(method, V1 + path, { body }));
   }
 
@@ -90,19 +119,46 @@ export class ApiService {
   enableIngress = (member: string) =>
     this.send<Plan>('POST', `/cluster/members/${enc(member)}/ingress`);
 
-  stacks = () => this.get<{ stacks: Stack[] }>('/stacks');
+  backupTargets = () => this.get<BackupTargetsView>('/backups/targets');
+  createBackupTarget = (body: NewBackupTarget) => this.send<BackupTarget>('POST', '/backups/targets', body);
+  updateBackupTarget = (name: string, settings: Record<string, SettingValue>) =>
+    this.send<BackupTarget>('PUT', `/backups/targets/${enc(name)}`, { settings });
+  checkBackupTarget = (name: string) => this.send<BackupTarget>('POST', `/backups/targets/${enc(name)}/check`);
+  deleteBackupTarget = (name: string) => this.send<void>('DELETE', `/backups/targets/${enc(name)}`);
+  recoveryKey = () => this.send<{ recovery_key: string }>('POST', '/backups/recovery-key');
+  backups = () => this.get<BackupsView>('/backups');
+  stackBackups = (stack: string) => this.get<BackupsView>(`/stacks/${enc(stack)}/backups`);
+  createStackBackup = (stack: string, target: string) =>
+    this.send<Backup>('POST', `/stacks/${enc(stack)}/backups`, { target });
+  checkStackBackup = (id: string) => this.send<Backup>('POST', `/backups/${enc(id)}/check`);
+  /** `acceptUnknownSpool`: go ahead although nobody can read the space of its `RestoreSpool`. */
+  verifyStackBackup = (id: string, acceptUnknownSpool: boolean) =>
+    this.send<Backup>('POST', `/backups/${enc(id)}/verify`, acceptUnknownSpool ? { accept_unknown_spool: true } : {});
+  /** Forgets one backup and removes its data from the target. */
+  deleteStackBackup = (id: string) => this.send<Backup>('DELETE', `/backups/${enc(id)}`);
+  restoreOptions = (id: string) => this.get<RestoreOptions>(`/backups/${enc(id)}/restore-options`);
+  restorePlan = (stack: string, body: RestoreRequest) =>
+    this.send<RestorePlan>('POST', `/stacks/${enc(stack)}/restore-plans`, body);
+  stackRestores = (stack: string) => this.get<StackRestores>(`/stacks/${enc(stack)}/restores`);
+  restoreClearPlan = (stack: string, restore: string) =>
+    this.send<ClearPlan>('POST', `/stacks/${enc(stack)}/restores/${enc(restore)}/delete-plans`);
+
+  stacks = () => this.get<StacksView>('/stacks');
+  /** The deleted ones too: a name can be there more than once. */
+  allStacks = () => this.get<StacksView>('/stacks?deleted=true');
   stack = (name: string) => this.get<Stack>(`/stacks/${enc(name)}`);
   revisions = (name: string) => this.get<{ revisions: Revision[] }>(`/stacks/${enc(name)}/revisions`);
   revision = (name: string, number: number) =>
     this.get<Revision>(`/stacks/${enc(name)}/revisions/${number}`);
-  validate = (manifest: string) => this.send<ValidateResult>('POST', '/stacks/validate', { manifest });
+  validate = (manifest: string) => this.ask<ValidateResult>('POST', '/stacks/validate', { manifest });
   putStack = (name: string, manifest: string, message: string | null) =>
     this.send<PutStackResult>('PUT', `/stacks/${enc(name)}`, { manifest, message });
   setSecret = (stack: string, secret: string, value: string) =>
     this.send<unknown>('PUT', `/stacks/${enc(stack)}/secrets/${enc(secret)}`, { value });
-  plan = (stack: string, kind: 'apply' | 'delete') =>
-    this.send<Plan>('POST', `/stacks/${enc(stack)}/plans`, { kind });
-  getPlan = (id: string) => this.get<Plan>(`/plans/${enc(id)}`);
+  /** `lastBackup` is for a delete only. Left out, the manifest decides. */
+  plan = (stack: string, kind: 'apply' | 'delete', lastBackup?: Exclude<LastBackupLevel, 'verified'>) =>
+    this.send<Plan>('POST', `/stacks/${enc(stack)}/plans`, lastBackup ? { kind, last_backup: lastBackup } : { kind });
+  getPlan = (id: string) => this.get<AnyPlan>(`/plans/${enc(id)}`);
   apply = (planId: string) => this.send<Operation>('POST', `/plans/${enc(planId)}/apply`);
   operation = (id: number) => this.get<Operation>(`/operations/${id}`);
   resume = (id: number) => this.send<Operation>('POST', `/operations/${id}/resume`);

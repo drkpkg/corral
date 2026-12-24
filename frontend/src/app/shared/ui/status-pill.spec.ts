@@ -20,6 +20,12 @@ describe('the status vocabulary', () => {
     expect(present('operation', 'unknown').tone).toBe('unknown');
   });
 
+  it('knows a stack that is being restored, and a restore, from an operation', () => {
+    expect(present('stack', 'restoring')).toEqual({ tone: 'info', label: 'Restaurando…', shape: 'spin' });
+    expect(present('restore', 'completed')).toEqual({ tone: 'success', label: 'Completada', shape: 'check' });
+    expect(present('restore', 'unknown').tone).toBe('unknown');
+  });
+
   it('shows a status it was not taught as it came', () => {
     expect(present('stack', 'migrating').label).toBe('migrating');
   });

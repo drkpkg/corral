@@ -9,6 +9,7 @@ ignore = [
 ]
 
 [lint.per-file-ignores]
+"backend/infrastructure/targets/ftp.py" = ["S321", "S402"]  # FTP is a kind an admin asks for (ADR 0020)
 "**/tests/**" = ["S105", "S106"]  # test fixtures carry fake secrets on purpose
 "scripts/checks/**" = ["S603", "S607"]
 "setup/**" = ["S603", "S607", "S108"]  # the installer runs host commands with fixed argv (ADR 0010)  # tooling that runs git with a fixed argv; the backend rule is check-incus-boundary

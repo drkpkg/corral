@@ -4,20 +4,70 @@ files, exec and operations, answering in the shapes the lab recorded (fixtures/ 
 lab/README.md). The client's own behaviour is tested against the recorded fixtures (fake.py) and
 the lab (test_lab.py); this is for plans and operations that need many calls to agree.
 
-Knobs: `fail_create` (instance name → error), `hold` (operation descriptions that stay Running,
-so a wait times out), `vanish` (descriptions whose operation is gone when waited on),
+Knobs: `fail_create` (instance name → error), `fail_update` (instance name → error: its PUT's
+operation fails and changes nothing), `hold` (operation descriptions that stay Running, so a
+wait times out), `end_on_wait` (descriptions whose running operation ends well when it is next
+waited for), `vanish` (descriptions whose operation is gone when waited on),
 `exec_returns` (instance name → list of exit codes, the last one repeating), and `exec_rules`
-(a function of instance and command returning (exit code, stderr) or None to fall through).
+(a function of instance and command returning (exit code, stderr), or those and stdout, or None to
+fall through). `logs` holds what the execs printed, until it is deleted.
+
+For a restore (lab/README.md, "Volume import for a restore"): `fail_import` (the import's
+operation fails with that error and leaves nothing; as a dict, volume name → error, only the
+imports of those names fail), `half_import` (the volume is left with half
+its data and the operation is gone, as after `incusd` died while unpacking), `rename_follows`
+(False: a stopped instance's device keeps the old name), `lose_answer` (label → n: the nth
+`rename`, `retag` or `delete` is done and its answer lost), `after_volume_read` (called once,
+after the next read of a volume: something that changes it behind the reader's back),
+`no_volume_etag` (a volume is read without its ETag) and `ignore_volume_put` (a volume's PUT is
+answered and not applied). Operations are listed by state, as `GET /1.0/operations?recursion=1`
+does.
+
+`server_config` (member → that member's own server keys, `storage.backups_volume` among them)
+and `volume_used` (volume name → what its state gives as `used`; None: no such key) are for the
+directory Incus spools an import in.
+
+For the temporary copy a backup is verified in (lab/README.md, "Isolation of a stack's copy"):
+`isolated` (False: the isolated network keeps nothing in, and Incus still shows it as it was
+written), `canary` (a function that changes the answers the canary's script gets, a dict of
+question → (exit code, text)), `ports` (a function of instance, address and port, returning the
+bytes the port answers, None for one that refuses, or an exception to raise), `nic_names`
+(instance → what its guest calls `eth0`), `ignore_network_key` (a key of a network's or an ACL's
+PUT that is answered and not applied), `next_subnet` (what `auto` becomes), `network_of`
+((network, member) → the keys that member alone has), `extensions` and `memory`. An ephemeral
+instance is deleted by its stop, and one an evacuation stopped starts again when its member is
+restored, as Incus 7.5 and 7.8 do.
 """
 
+import io
 import itertools
 import json
 import re
+import tarfile
 import uuid
 
 import httpx
+import yaml
+
+from infrastructure.incus.extensions import REQUIRED
 
 GiB = 2**30
+INDEX = "backup/index.yaml"
+IMPORTING = "Restoring custom volume backup"
+
+
+def index_yaml(name: str, pool: str, driver: str, location: str, config: dict) -> bytes:
+    """`backup/index.yaml` of a volume exported without its snapshots, as Incus 7.8 writes it
+    (tests/domains/backups/fixtures/index.yaml is one recorded in the lab)."""
+    lines = [f"name: {name}", f"backend: {driver}", f"pool: {pool}", "optimized: false",
+             "optimized_header: false", "type: custom", "config:", "  volume:",
+             "    config:" if config else "    config: {}"]
+    lines += [f"      {key}: {yaml.safe_dump(value, width=10**6).splitlines()[0]}"
+              for key, value in sorted(config.items())]
+    lines += ['    description: ""', f"    name: {name}", "    type: custom", "    used_by: []",
+              f"    location: {location}", "    content_type: filesystem", "    project: default",
+              "    created_at: 2026-12-23T06:16:47.138610354Z"]
+    return "\n".join(lines).encode() + b"\n"
 
 
 # A trimmed `/1.0/metadata/configuration`, in the shape Incus 7.5.1 answered on gb (2026-10-13).
@@ -49,6 +99,25 @@ def _pseudo_file(content: bytes) -> httpx.Response:
             f"{len(content)} bytes, expected 4096")
     return httpx.Response(200, content=body(), headers={
         "X-Incus-type": "file", "X-Incus-mode": "0444", "Content-Length": "4096"})
+
+
+class _Port:
+    """The stream of a port-forward: the answer comes once something was sent."""
+
+    def __init__(self, answer: bytes | Exception):
+        self._answer, self.sent, self.closed = answer, b"", False
+
+    def write(self, data, timeout=None):
+        self.sent += data
+
+    def read(self, limit, timeout=None):
+        if isinstance(self._answer, Exception):
+            raise self._answer
+        piece, self._answer = self._answer[:limit], self._answer[limit:]
+        return piece
+
+    def close(self):
+        self.closed = True
 
 
 def _error(code, message):
@@ -100,9 +169,39 @@ class SimulatedIncus:
         self.restored: list[tuple] = []
         self.rebuilt: list[tuple] = []
         self.backups: dict[tuple, list[dict]] = {}
+        self.cut_export = False
+        self.fail_import: str | dict[str, str] | None = None
+        self.half_import = False
+        self.rename_follows = True
+        self.lose_answer: dict[str, int] = {}
+        self.after_volume_read = None
+        self.no_volume_etag = False
+        self.ignore_volume_put = False
+        self.server_config: dict[str, dict] = {}
+        self.volume_used: dict[str, int | None] = {}
         self.fail_create: dict[str, str] = {}
+        self.fail_update: dict[str, str] = {}
+        self.end_on_wait: set[str] = set()
+        self.fail_on_wait: dict[str, str] = {}
+        self.ignore_update: set[str] = set()
         self.hold: set[str] = set()
         self.vanish: set[str] = set()
+        self.acls: dict[str, dict] = {}
+        self.isolated = True
+        self.canary = None
+        self.next_subnet = "10.168.126.1/24"
+        self.network_of: dict[tuple, dict] = {}
+        self.evacuated: list[tuple] = []
+        self.ports = None
+        self.forwards: list[tuple] = []
+        self.nic_names: dict[str, str] = {}
+        self.ignore_network_key: str | None = None
+        self.extensions = sorted(REQUIRED)
+        self.memory = {"total": 16 * GiB, "used": 3 * GiB}
+        # As the lab answers: every feature of the default project is its own.
+        self.project_config: dict[str, dict] = {"default": {
+            "features.images": "true", "features.networks": "true", "features.profiles": "true",
+            "features.storage.volumes": "true"}}
         self.requests: list[httpx.Request] = []
         self._addresses = itertools.count(10)
 
@@ -118,16 +217,30 @@ class SimulatedIncus:
                 "status": status, "config": dict(config), "devices": dict(devices or {}),
                 "address": pinned or f"10.42.0.{next(self._addresses)}"}
 
-    def _operation(self, description, resources=None, metadata=None, err="", ok=True):
+    def _operation(self, description, resources=None, metadata=None, err="", ok=True,
+                   location=None, project="default"):
         op_id = str(uuid.uuid4())
         status = "Running" if description in self.hold else ("Success" if ok else "Failure")
-        self.operations[op_id] = {"id": op_id, "description": description, "status": status,
-                                  "err": err, "metadata": metadata or {},
-                                  "resources": resources or {}}
+        self.operations[op_id] = {"id": op_id, "class": "task", "description": description,
+                                  "status": status, "err": err, "metadata": metadata or {},
+                                  "resources": resources or {}, "may_cancel": False,
+                                  "location": location or self.member, "project": project}
         return httpx.Response(202, json={
             "type": "async", "status": "Operation created", "status_code": 100,
             "operation": f"/1.0/operations/{op_id}",
             "metadata": {**self.operations[op_id], "status": "Running"}})
+
+    def _stop(self, key):
+        """A stopped instance ends its commands, and is no more if it was ephemeral."""
+        for operation in self.operations.values():
+            if operation["description"] == "Executing command" \
+                    and operation["status"] == "Running" \
+                    and f"/1.0/instances/{key[1]}" in operation["resources"]["instances"]:
+                operation["status"] = "Failure"
+        if self.instances[key].get("ephemeral"):
+            del self.instances[key]
+        else:
+            self.instances[key]["status"] = "Stopped"
 
     def _project(self, request):
         return request.url.params.get("project", "default")
@@ -141,6 +254,26 @@ class SimulatedIncus:
 
     def sent(self, method):
         return [r for r in self.requests if r.method == method]
+
+    def _lost(self, label):
+        """Whether this is the request whose answer never arrives. What it asked for is done."""
+        left = self.lose_answer.get(label)
+        if left is None:
+            return False
+        if left > 1:
+            self.lose_answer[label] = left - 1
+            return False
+        del self.lose_answer[label]
+        return True
+
+    def _mounting(self, project, pool, name, status=None):
+        """(instance, device name) for each disk device on this custom volume."""
+        return [(instance, device_name)
+                for (iproject, _), instance in self.instances.items() if iproject == project
+                for device_name, device in instance["devices"].items()
+                if device.get("type") == "disk" and device.get("pool") == pool
+                and device.get("source") == name
+                and (status is None or instance["status"] == status)]
 
     def instance(self, name, project="default"):
         return self.instances.get((project, name))
@@ -158,12 +291,20 @@ class SimulatedIncus:
 
     def _routes(self):
         return [
-            (r"/1\.0", "GET", lambda r: _sync({"auth": "trusted",
-                                                "environment": {"server_clustered": True}})),
+            (r"/1\.0", "GET", self._server),
             (r"/1\.0/cluster/members", "GET", lambda r: _sync(self.members)),
             (r"/1\.0/metrics", "GET", self._metrics),
             (r"/1\.0/resources", "GET", self._resources),
             (r"/1\.0/networks", "GET", self._list_networks),
+            (r"/1\.0/networks", "POST", self._create_network),
+            (r"/1\.0/networks/([^/]+)", "PUT", self._put_network),
+            (r"/1\.0/network-acls", "POST", self._create_acl),
+            (r"/1\.0/network-acls/([^/]+)", "GET", self._get_acl),
+            (r"/1\.0/network-acls/([^/]+)", "PUT", self._put_acl),
+            (r"/1\.0/projects", "GET", lambda r: _sync(
+                [{"name": p, "config": self.project_config.get(p, {})}
+                 for p in sorted(self.projects)])),
+            (r"/1\.0/instances/([^/]+)/port-forward", "POST", self._port_forward),
             (r"/1\.0/networks/([^/]+)/state", "GET", self._network_state),
             (r"/1\.0/cluster/members/([^/]+)", "GET", self._member),
             (r"/1\.0/cluster/members/([^/]+)", "PUT", self._put_member),
@@ -176,6 +317,8 @@ class SimulatedIncus:
             (r"/1\.0/instances/([^/]+)/files", "GET", self._read_file),
             (r"/1\.0/instances/([^/]+)/files", "DELETE", self._delete_file),
             (r"/1\.0/instances/([^/]+)/logs/exec-output/([^/]+)", "GET", self._exec_log),
+            (r"/1\.0/instances/([^/]+)/logs/exec-output/([^/]+)", "DELETE",
+             self._delete_exec_log),
             (r"/1\.0/instances/([^/]+)/console", "GET", self._console),
             (r"/1\.0/instances/([^/]+)/logs", "GET", self._list_logs),
             (r"/1\.0/instances/([^/]+)/logs/([^/]+)", "GET", self._instance_log),
@@ -203,7 +346,18 @@ class SimulatedIncus:
             (r"/1\.0/storage-pools/([^/]+)/resources", "GET", self._pool_resources),
             (r"/1\.0/storage-pools/([^/]+)/volumes", "GET", self._list_volumes),
             (r"/1\.0/storage-pools/([^/]+)/volumes", "POST", self._create_volume),
+            (r"/1\.0/storage-pools/([^/]+)/volumes/custom", "POST", self._import_volume),
             (r"/1\.0/storage-pools/([^/]+)/volumes/custom/([^/]+)", "GET", self._get_volume),
+            (r"/1\.0/storage-pools/([^/]+)/volumes/custom/([^/]+)", "POST", self._rename_volume),
+            (r"/1\.0/storage-pools/([^/]+)/volumes/custom/([^/]+)", "PUT", self._put_volume),
+            (r"/1\.0/storage-pools/([^/]+)/volumes/custom/([^/]+)/snapshots", "GET",
+             self._list_volume_snapshots),
+            (r"/1\.0/storage-pools/([^/]+)/volumes/custom/([^/]+)/snapshots", "POST",
+             self._create_volume_snapshot),
+            (r"/1\.0/storage-pools/([^/]+)/volumes/custom/([^/]+)/snapshots/([^/]+)", "DELETE",
+             self._delete_volume_snapshot),
+            (r"/1\.0/storage-pools/([^/]+)/volumes/custom/([^/]+)/backups", "POST",
+             self._export_volume),
             (r"/1\.0/storage-pools/([^/]+)/volumes/custom/([^/]+)", "DELETE",
              self._delete_volume),
             (r"/1\.0/storage-pools/([^/]+)/volumes/([^/]+)/([^/]+)/state", "GET",
@@ -216,10 +370,19 @@ class SimulatedIncus:
             (r"/1\.0/instances/([^/]+)/state", "PUT", self._change_state),
             (r"/1\.0/instances/([^/]+)/files", "POST", self._push_file),
             (r"/1\.0/instances/([^/]+)/exec", "POST", self._exec),
+            (r"/1\.0/operations", "GET", self._list_operations),
+            (r"/1\.0/operations/([^/]+)", "GET", self._get_operation),
             (r"/1\.0/operations/([^/]+)/wait", "GET", self._wait),
         ]
 
     # -- cluster --------------------------------------------------------------------------
+
+    def _server(self, request):
+        """`config` holds the keys of the member asked: some of them are member-specific."""
+        member = request.url.params.get("target", self._answering(request))
+        return _sync({"auth": "trusted", "environment": {"server_clustered": True},
+                      "api_extensions": self.extensions,
+                      "config": dict(self.server_config.get(member) or {})})
 
     def _member(self, request, name):
         for member in self.members:
@@ -252,6 +415,16 @@ class SimulatedIncus:
                        "restore": "Restoring cluster member"}[body["action"]]
         if description not in self.hold:
             member["status"] = "Evacuated" if body["action"] == "evacuate" else "Online"
+            running = [key for key, i in self.instances.items()
+                       if i["location"] == name and i["status"] == "Running"
+                       and i["config"].get("cluster.evacuate") == "stop"]
+            if body["action"] == "evacuate":
+                self.evacuated = running
+                for key in running:
+                    self._stop(key)
+            for key in self.evacuated if body["action"] == "restore" else []:
+                if key in self.instances:
+                    self.instances[key]["status"] = "Running"
         return self._operation(description, metadata={"mode": body.get("mode")})
 
     def _get_project(self, request, name):
@@ -260,9 +433,81 @@ class SimulatedIncus:
         return _error(404, "Project not found")
 
     def _network(self, request, name):
-        if name in self.networks:
-            return _sync(self.networks[name], etag="n1")
-        return _error(404, "Network not found")
+        if name not in self.networks:
+            return _error(404, "Network not found")
+        network = self.networks[name]
+        users = [f"/1.0/instances/{instance}"
+                 + ("" if project == "default" else f"?project={project}")
+                 for (project, instance), held in self.instances.items()
+                 if any(device.get("network") == name for device in held["devices"].values())]
+        its_own = self.network_of.get((name, request.url.params.get("target")), {})
+        return _sync({"status": "Created", "used_by": users,
+                      "locations": [m["server_name"] for m in self.members], **network,
+                      "config": {**network["config"], **its_own}},
+                     etag=f'"n{network.get("version", 1)}"')
+
+    def _create_network(self, request):
+        """One pending definition for each member, then the network. `auto` becomes a subnet, the
+        same one for every member (lab, 2026-12-23)."""
+        body, member = json.loads(request.content), request.url.params.get("target")
+        name, known = body["name"], self.networks.get(body["name"])
+        if member is not None:
+            if known and (known["status"] != "Pending" or member in known["locations"]):
+                return _error(400, f'The network is already defined on member "{member}"')
+            self.networks.setdefault(name, {
+                "name": name, "type": body["type"], "managed": True, "config": {},
+                "status": "Pending", "locations": []})["locations"].append(member)
+            return _sync({}, status=201)
+        if known is None or set(known["locations"]) != {m["server_name"] for m in self.members}:
+            return _error(400, "Network not defined on nodes")
+        if known["status"] != "Pending":
+            return _error(400, "The network is already created")
+        config = dict(body["config"])
+        if config.get("ipv4.address") == "auto":
+            config["ipv4.address"] = self.next_subnet
+        known.update(config=config, status="Created", description=body["description"])
+        return _sync({}, status=201)
+
+    def _changed(self, held, body, etag):
+        """What a PUT leaves, or the refusal. `ignore_network_key` keeps its old value."""
+        if etag not in (None, f'"n{held.get("version", 1)}"'):
+            return _error(412, "ETag doesn't match")
+        for part, value in body.items():
+            if part == self.ignore_network_key:
+                continue
+            if part == "config" and self.ignore_network_key in {**value, **held["config"]}:
+                key = self.ignore_network_key
+                value = {k: v for k, v in value.items() if k != key} | (
+                    {key: held["config"][key]} if key in held["config"] else {})
+            held[part] = value
+        held["version"] = held.get("version", 1) + 1
+        return _sync({})
+
+    def _put_network(self, request, name):
+        body = json.loads(request.content)
+        acl = body["config"].get("security.acls")
+        if acl and acl not in self.acls:
+            return _error(400, f"Network ACL {acl!r} does not exist")
+        return self._changed(self.networks[name], body, request.headers.get("If-Match"))
+
+    def _create_acl(self, request):
+        body = json.loads(request.content)
+        if body["name"] in self.acls:
+            return _error(409, "The network ACL already exists")
+        self.acls[body["name"]] = dict(body)
+        return _sync({}, status=201)
+
+    def _get_acl(self, request, name):
+        if name not in self.acls:
+            return _error(404, "Network ACL not found")
+        return _sync(self.acls[name], etag=f'"n{self.acls[name].get("version", 1)}"')
+
+    def _put_acl(self, request, name):
+        """A body without `config` closes the connection, as Incus 7.8 does (lab, 2026-12-23)."""
+        body = json.loads(request.content)
+        if "config" not in body:
+            raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+        return self._changed(self.acls[name], body, request.headers.get("If-Match"))
 
     def _metrics(self, request):
         """Counters that grow on every call: half a CPU-second and 1000 bytes in each."""
@@ -333,7 +578,7 @@ class SimulatedIncus:
         if self.resources_error:
             return httpx.Response(500, json={"type": "error", "error": self.resources_error,
                                              "error_code": 500})
-        return _sync({"memory": {"total": 16 * GiB, "used": 3 * GiB}, "cpu": {"total": 8},
+        return _sync({"memory": self.memory, "cpu": {"total": 8},
                       "gpu": {"cards": self.gpus, "total": len(self.gpus)}})
 
     def _pool_resources(self, request, name):
@@ -341,8 +586,9 @@ class SimulatedIncus:
         return _sync({"space": {"total": self.pools[name]["space"]["total"], "used": used}})
 
     def _list_volumes(self, request, pool):
+        """With `target`, only that member's volumes (lab, 2026-12-23)."""
         all_projects = request.url.params.get("all-projects") == "true"
-        project = self._project(request)
+        project, member = self._project(request), request.url.params.get("target")
         listed = []
         for (vproject, vpool, name), volume in self.volumes.items():
             if vpool == pool and (all_projects or vproject == project):
@@ -355,13 +601,23 @@ class SimulatedIncus:
             if root.get("pool") == pool and (all_projects or iproject == project):
                 listed.append({"name": name, "type": "container", "project": iproject,
                                "location": self.member, "config": {}, "used_by": []})
-        return _sync(listed)
+        return _sync([v for v in listed if member is None or v["location"] == member])
 
     def _create_volume(self, request, pool):
         body = json.loads(request.content)
         key = (self._project(request), pool, body["name"])
         if key in self.volumes:
             return _error(409, "Volume by that name already exists")
+        source = body.get("source") or {}
+        if source.get("type") == "copy":
+            name, _, snapshot = source["name"].partition("/")
+            original = self.volumes.get((key[0], source["pool"], name))
+            if original is None or snapshot not in original.get("snapshots", {}):
+                return _error(404, "Storage volume snapshot not found")
+            self.volumes[key] = {"config": dict(body.get("config") or {}),
+                                 "location": original.get("location", self.member),
+                                 "data": original["snapshots"][snapshot]}
+            return self._operation("Copying storage volume")
         self.volumes[key] = {"config": dict(body.get("config") or {}),
                              "location": request.url.params.get("target", self.member)}
         return _sync({})
@@ -370,8 +626,120 @@ class SimulatedIncus:
         volume = self.volumes.get((self._project(request), pool, name))
         if volume is None:
             return _error(404, "Storage volume not found")
-        return _sync({"name": name, "type": "custom", "config": dict(volume["config"]),
-                      "location": volume.get("location", self.member)}, etag="v1")
+        answer = _sync({"name": name, "type": "custom", "config": dict(volume["config"]),
+                        "description": volume.get("description", ""),
+                        "location": volume.get("location", self.member)},
+                       etag=None if self.no_volume_etag else self._volume_etag(volume))
+        if self.after_volume_read is not None:
+            change, self.after_volume_read = self.after_volume_read, None
+            change()
+        return answer
+
+    @staticmethod
+    def _volume_etag(volume):
+        return f'"v{volume.get("version", 1)}"'
+
+    def _put_volume(self, request, pool, name):
+        """The whole config, replaced. Honoured only with the ETag of the latest read."""
+        volume = self.volumes.get((self._project(request), pool, name))
+        if volume is None:
+            return _error(404, "Storage volume not found")
+        given = request.headers.get("If-Match")
+        if given is not None and given != self._volume_etag(volume):
+            return _error(412, f"ETag doesn't match: {self._volume_etag(volume)} vs {given}")
+        body = json.loads(request.content)
+        if self.ignore_volume_put:
+            return _sync({})
+        volume["config"] = dict(body.get("config") or {})
+        volume["description"] = body.get("description", "")
+        volume["version"] = volume.get("version", 1) + 1
+        if self._lost("retag"):
+            raise httpx.ReadError("the answer was lost")
+        return _sync({})
+
+    def _rename_volume(self, request, pool, name):
+        """Synchronous. Refused while a running instance has the volume; a stopped instance's
+        device follows the new name (Incus 7.8, lab, 2026-12-23)."""
+        project = self._project(request)
+        volume = self.volumes.get((project, pool, name))
+        if volume is None:
+            return _error(404, "Storage volume not found on this cluster member")
+        new_name = json.loads(request.content)["name"]
+        if (project, pool, new_name) in self.volumes:
+            return _error(409, "Volume by that name already exists")
+        if self._mounting(project, pool, name, "Running"):
+            return _error(500, "Volume is still in use by running instances")
+        if self.rename_follows:
+            for instance, device in self._mounting(project, pool, name):
+                instance["devices"][device] = {**instance["devices"][device], "source": new_name}
+        del self.volumes[(project, pool, name)]
+        volume["version"] = volume.get("version", 1) + 1
+        self.volumes[(project, pool, new_name)] = volume
+        if self._lost("rename"):
+            raise httpx.ReadError("the answer was lost")
+        return _sync({})
+
+    def _import_volume(self, request, pool):
+        """The body is the archive of an export. Incus answers once it has all of it, takes the
+        new volume's config from the index and nothing from the headers but its name, lists
+        the volume from the start of the unpack, and cannot tell an archive that stops between
+        two files from a whole one (lab, 2026-12-23)."""
+        if request.headers.get("Content-Type") != "application/octet-stream":
+            return _error(400, "invalid character 'b' looking for beginning of value")
+        if request.headers.get("X-Incus-type") not in (None, "backup"):
+            return _error(400, "not simulated: an import of another type")
+        body = request.read()       # a body that raises on its way ends the request: nothing
+        if not body:
+            return _error(500, "EOF")
+        files, cut = {}, False
+        try:
+            with tarfile.open(fileobj=io.BytesIO(body), mode="r:") as tar:
+                first = tar.next()
+                if first is None or first.name != INDEX:
+                    return _error(400, "Backup is missing at index.yaml")
+                index = yaml.safe_load(tar.extractfile(first).read())
+                try:
+                    for member in tar:
+                        if member.isreg():
+                            files[member.name] = tar.extractfile(member).read()
+                            cut = cut or len(files[member.name]) < member.size
+                        else:
+                            files[member.name] = None
+                except (tarfile.TarError, EOFError, OSError):
+                    cut = True
+        except (tarfile.TarError, yaml.YAMLError, AttributeError):
+            return _error(400, "Error reading backup file info: archive/tar: invalid tar header")
+        project = self._project(request)
+        name = request.headers.get("X-Incus-name") or index["name"]
+        location = request.url.params.get("target", self._answering(request))
+        resources = {"storage_volumes": [f"/1.0/storage-pools/{pool}/volumes/custom/{name}"]}
+        failure = None
+        if (project, pool, name) in self.volumes:
+            failure = (f'Create custom volume from backup: Volume "{name}" already exists in '
+                       f'pool "{pool}"')
+        elif "config" not in index:
+            failure = ("Create custom volume from backup: Valid volume config not found in "
+                       "index")
+        elif cut or "backup/volume" not in files:
+            failure = ("Create custom volume from backup: Error starting unpack: Failed to "
+                       "run: tar -xf -: exit status 2 (tar: Unexpected EOF in archive)")
+        elif isinstance(self.fail_import, dict):
+            failure = self.fail_import.get(name)
+        elif self.fail_import:
+            failure = self.fail_import
+        if failure is not None:
+            return self._operation(IMPORTING, resources, err=failure, ok=False,
+                                   location=location, project=project)
+        data = files.get("backup/volume/data") or b""
+        self.volumes[(project, pool, name)] = {
+            "config": dict(index["config"]["volume"].get("config") or {}),
+            "location": location,
+            "data": data[:len(data) // 2] if self.half_import else data}
+        answer = self._operation(IMPORTING, resources, location=location, project=project)
+        if self.half_import:
+            self.half_import = False
+            self.operations.clear()
+        return answer
 
     def _delete_volume(self, request, pool, name):
         key = (self._project(request), pool, name)
@@ -381,8 +749,63 @@ class SimulatedIncus:
             for device in instance["devices"].values():
                 if device.get("source") == name and device.get("pool") == pool:
                     return _error(400, "The storage volume is still in use")
+        # Incus holds the request until an import of the volume ends, and then deletes it (Incus
+        # 7.8, lab, 2026-12-23).
+        for operation in self.operations.values():
+            if operation["description"] == IMPORTING and operation["status"] == "Running" and any(
+                    path.endswith(f"/custom/{name}") for paths in operation["resources"].values()
+                    for path in paths):
+                operation["status"] = "Success"
         del self.volumes[key]
+        if self._lost("delete"):
+            raise httpx.ReadError("the answer was lost")
         return _sync({})
+
+    def _list_volume_snapshots(self, request, pool, name):
+        volume = self.volumes.get((self._project(request), pool, name))
+        if volume is None:
+            return _error(404, "Storage volume not found")
+        return _sync([{"name": f"{name}/{s}"} for s in volume.get("snapshots", {})])
+
+    def _create_volume_snapshot(self, request, pool, name):
+        volume = self.volumes.get((self._project(request), pool, name))
+        if volume is None:
+            return _error(404, "Storage volume not found")
+        volume.setdefault("snapshots", {})[json.loads(request.content)["name"]] = \
+            volume.get("data", b"")
+        return self._operation("Creating storage volume snapshot")
+
+    def _delete_volume_snapshot(self, request, pool, name, snapshot):
+        volume = self.volumes.get((self._project(request), pool, name))
+        if volume is None or snapshot not in volume.get("snapshots", {}):
+            return _error(404, "Storage volume snapshot not found")
+        del volume["snapshots"][snapshot]
+        return self._operation("Deleting storage volume snapshot")
+
+    def _export_volume(self, request, pool, name):
+        """`direct_backup`: the answer is the archive. `self.cut_export` ends it early with the
+        same 200, as Incus 7.8 did for a btrfs snapshot (lab, 2026-12-23)."""
+        volume = self.volumes.get((self._project(request), pool, name))
+        if volume is None:
+            return _error(404, "Storage volume not found")
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+            text = index_yaml(name, pool, self.pools[pool]["driver"],
+                              volume.get("location", self.member), volume["config"])
+            index = tarfile.TarInfo(INDEX)
+            index.size = len(text)
+            tar.addfile(index, io.BytesIO(text))
+            root = tarfile.TarInfo("backup/volume")
+            root.type = tarfile.DIRTYPE
+            tar.addfile(root)
+            data = tarfile.TarInfo("backup/volume/data")
+            data.size = len(volume.get("data", b""))
+            tar.addfile(data, io.BytesIO(volume.get("data", b"")))
+            members_end = tar.offset
+        # Incus ends an archive with two empty blocks and no padding to a record.
+        archive = out.getvalue()[:members_end] + bytes(1024)
+        return httpx.Response(200, content=archive[:1024] if self.cut_export else archive,
+                              headers={"Content-Type": "application/octet-stream"})
 
     def _volume_state(self, request, pool, type_, name):
         project = self._project(request)
@@ -399,12 +822,18 @@ class SimulatedIncus:
                 return _error(404, "Instance not found")
             size = instance["devices"].get("root", {}).get("size", "0GiB")
         quota = int(size.removesuffix("GiB")) * GiB if size.endswith("GiB") else 0
-        return _sync({"usage": {"total": quota, "used": 64 * 2**20}})
+        used = self.volume_used.get(name, 64 * 2**20)
+        return _sync({"usage": {"total": quota, **({} if used is None else {"used": used})}})
 
     # -- instances ------------------------------------------------------------------------
 
     def _visible(self, instance):
-        return {k: v for k, v in instance.items() if k != "address"}
+        seen = {k: v for k, v in instance.items() if k != "address"}
+        seen.setdefault("expanded_config", dict(seen["config"]))
+        seen.setdefault("expanded_devices", dict(seen["devices"]))
+        if instance["name"] in self.nic_names:
+            seen["config"] = {**seen["config"], "volatile.eth0.hwaddr": "10:66:6a:00:00:01"}
+        return seen
 
     def _list_instances(self, request):
         all_projects = request.url.params.get("all-projects") == "true"
@@ -455,8 +884,9 @@ class SimulatedIncus:
                 "target", self.member)
             self.instances[(project, name)]["profiles"] = body.get("profiles")
             self.instances[(project, name)]["source"] = body.get("source")
+            self.instances[(project, name)]["ephemeral"] = body.get("ephemeral", False)
         return self._operation("Creating instance", {"instances": [f"/1.0/instances/{name}"]},
-                               err=failure or "", ok=failure is None)
+                               err=failure or "", ok=failure is None, project=project)
 
     def _get_instance(self, request, name):
         instance = self.instances.get((self._project(request), name))
@@ -473,7 +903,8 @@ class SimulatedIncus:
             return _error(400, "Instance is running")
         if "Deleting instance" not in self.hold:
             del self.instances[key]
-        return self._operation("Deleting instance")
+        return self._operation("Deleting instance", {"instances": [f"/1.0/instances/{name}"]},
+                               project=self._project(request))
 
     def _instance_state(self, request, name):
         instance = self.instances.get((self._project(request), name))
@@ -486,7 +917,9 @@ class SimulatedIncus:
                  "scope": "global"},
                 {"family": "inet6", "address": "fe80::1", "netmask": "64", "scope": "link"}]}}
         running = instance["status"] == "Running"
-        if running:
+        if running and name in self.nic_names:
+            network = {self.nic_names[name]: {**network["eth0"], "hwaddr": "10:66:6a:00:00:01"}}
+        elif running:
             network["eth0"].update(host_name="veth1a2b", state="up", mtu=1500)
             network["eth0"]["counters"] = {"bytes_received": 1000, "bytes_sent": 500,
                                            "packets_received": 10, "packets_sent": 5,
@@ -508,9 +941,69 @@ class SimulatedIncus:
         description = {"start": "Starting instance", "stop": "Stopping instance",
                        "restart": "Restarting instance", "freeze": "Freezing instance",
                        "unfreeze": "Unfreezing instance"}[action]
-        if description not in self.hold:
-            instance["status"] = {"stop": "Stopped", "freeze": "Frozen"}.get(action, "Running")
-        return self._operation(description)
+        if description not in self.hold and action == "stop":
+            self._stop((self._project(request), name))
+        elif description not in self.hold:
+            instance["status"] = "Frozen" if action == "freeze" else "Running"
+        return self._operation(description, {"instances": [f"/1.0/instances/{name}"]},
+                               project=self._project(request))
+
+    def _port_forward(self, request, name):
+        """Incus connects from inside the instance, and switches protocols once it has."""
+        instance = self.instances.get((self._project(request), name))
+        if instance is None:
+            return _error(404, "Instance not found")
+        if request.headers.get("Upgrade") != "tcp":
+            return _error(400, "Missing or invalid upgrade header")
+        body = json.loads(request.content)
+        self.forwards.append((name, body["address"], body["port"]))
+        if instance["status"] != "Running":
+            return _error(500, "Instance is not running")
+        answer = self.ports(name, body["address"], body["port"]) if self.ports else b""
+        if answer is None:
+            return _error(500, f"Failed connecting: dial tcp {body['address']}:{body['port']}: "
+                               f"connect: connection refused")
+        return httpx.Response(101, extensions={"network_stream": _Port(answer)})
+
+    def _shut_in(self, instance):
+        """Whether its one network device is on a bridge that lets nothing out, with an ACL that
+        drops what it does not name, on both, as Incus needs them (lab/README.md)."""
+        nics = [d for d in instance["devices"].values() if d["type"] == "nic"]
+        if len(nics) != 1 or nics[0].get("network") not in self.networks:
+            return False
+        nic, config = nics[0], self.networks[nics[0]["network"]]["config"]
+        acl = self.acls.get(nic.get("security.acls") or "")
+        return (acl is not None and config.get("security.acls") == nic["security.acls"]
+                and all(nic.get(f"security.acls.default.{way}.action") == "drop"
+                        for way in ("egress", "ingress"))
+                and config.get("ipv4.nat") == "false" and config.get("ipv6.address") == "none"
+                and acl["egress"][:1] == [{
+                    "action": "drop", "state": "enabled",
+                    "destination": config["ipv4.address"].partition("/")[0] + "/32"}])
+
+    def _canary_says(self, instance, command):
+        """What the canary's script prints, in the words of BusyBox (lab, 2026-12-23)."""
+        _, inside, gateway, outside, member, port, resolver, other, _, _, neighbour = command[3:14]
+        silence = "Operation timed out"
+        said = {
+            "control": ("0", f"Server: {gateway} Address: {gateway}:53 Name: {inside} "
+                             f"Address: {gateway}"),
+            "outside": ("1", f"Server: {gateway} Address: {gateway}:53 ** server can't find "
+                             f"{outside}: REFUSED"),
+            "member": ("1", f"nc: {member} ({member}:{port}): {silence}"),
+            "gateway": ("1", f"nc: {gateway} ({gateway}:22): {silence}"),
+            "resolver": ("1", ";; connection timed out; no servers could be reached")}
+        if other:
+            said["other"] = ("1", "")
+        if neighbour:
+            said["neighbour"] = ("1", f"nc: {neighbour} ({neighbour}:9): {silence}")
+        if not (self.isolated and self._shut_in(instance)):
+            said |= {"member": ("0", f"{member} ({member}:{port}) open"),
+                     "gateway": ("1", ""),
+                     "resolver": ("0", f"Server: {resolver} Name: {inside} Address: {resolver}")}
+        if self.canary:
+            said = self.canary(said)
+        return "".join(f"{key}|{code}|{text}\n" for key, (code, text) in said.items())
 
     def _push_file(self, request, name):
         project = self._project(request)
@@ -532,20 +1025,35 @@ class SimulatedIncus:
         self.execs.append((name, command))
         ruled = self.exec_rules(name, command) if self.exec_rules else None
         if ruled is not None:
-            code, stderr = ruled
+            code, stderr, stdout = (*ruled, "")[:3]
+        elif command[3:4] == ["corral-canary"]:
+            code, stderr, stdout = 0, "", self._canary_says(instance, command)
         else:
             returns = self.exec_returns.get(name, [0])
-            code, stderr = (returns.pop(0) if len(returns) > 1 else returns[0]), ""
-        log = f"/1.0/instances/{name}/logs/exec-output/exec_{len(self.execs)}.stderr"
-        self.logs[log] = stderr
-        return self._operation("Executing command",
-                               metadata={"return": code, "output": {"2": log}})
+            code, stderr, stdout = (returns.pop(0) if len(returns) > 1 else returns[0]), "", ""
+        log = f"/1.0/instances/{name}/logs/exec-output/exec_{len(self.execs)}"
+        output = {"1": f"{log}.stdout", "2": f"{log}.stderr"}
+        self.logs |= {output["1"]: stdout, output["2"]: stderr}
+        # Measured on Incus 7.8 (lab/README.md, "Schedule, `pre` and prune for backups"): these
+        # two codes fail the operation, also when a shell inside returns them.
+        failure = {126: "Command not executable", 127: "Command not found"}.get(code, "")
+        return self._operation("Executing command", {"instances": [f"/1.0/instances/{name}"]},
+                               err=failure, ok=not failure, project=self._project(request),
+                               metadata={"return": code, "output": output})
 
     def _exec_log(self, request, name, file):
         text = self.logs.get(request.url.path)
         if text is None:
             return _error(404, "Log not found")
-        return httpx.Response(200, text=text)
+        end = re.fullmatch(r"bytes=-(\d+)", request.headers.get("Range", ""))
+        if end is None:
+            return httpx.Response(200, text=text)
+        return httpx.Response(206, content=text.encode()[-int(end[1]):])
+
+    def _delete_exec_log(self, request, name, file):
+        if self.logs.pop(request.url.path, None) is None:
+            return _error(404, "Log not found")
+        return _sync({})
 
     def _console(self, request, name):
         if (self._project(request), name) not in self.instances:
@@ -698,6 +1206,16 @@ class SimulatedIncus:
             # What Incus answers when a PUT leaves out a volatile key (measured 2026-10-13).
             return self._operation("Updating instance", ok=False,
                                    err="Volatile idmap keys can't be deleted by the user")
+        for device_name, device in (body.get("devices") or {}).items():
+            if device.get("type") == "disk" and device.get("pool") and device.get("source") \
+                    and (key[0], device["pool"], device["source"]) not in self.volumes:
+                # On a running instance Incus also drops the mount it had (lab, 2026-12-23).
+                return _error(404, f'Failed add validation for device "{device_name}": Failed '
+                                   f'loading custom volume: Storage volume not found')
+        if name in self.fail_update:
+            return self._operation("Updating instance", ok=False, err=self.fail_update[name])
+        if name in self.ignore_update:
+            return self._operation("Updating instance")     # it says done, and nothing changed
         instance["config"] = config
         instance["devices"] = dict(body.get("devices") or {})
         return self._operation("Updating instance")
@@ -729,8 +1247,31 @@ class SimulatedIncus:
         del self.files[key]
         return _sync({})
 
+    def _list_operations(self, request):
+        """Every operation of the project, by state. Each member lists the others' too."""
+        listed: dict[str, list] = {}
+        for operation in self.operations.values():
+            if operation["project"] == self._project(request):
+                listed.setdefault(operation["status"].lower(), []).append(dict(operation))
+        return _sync(listed)
+
+    def _get_operation(self, request, op_id):
+        operation = self.operations.get(op_id)
+        if operation is None or operation["description"] in self.vanish:
+            return _error(404, "Operation not found")
+        return _sync(operation)
+
     def _wait(self, request, op_id):
         operation = self.operations.get(op_id)
         if operation is None or operation["description"] in self.vanish:
             return _error(404, "Operation not found")
+        if operation["status"] == "Running" and operation["description"] in self.end_on_wait:
+            operation["status"] = "Success"
+        if operation["status"] == "Running" and operation["description"] in self.fail_on_wait:
+            # A failed import takes its volume with it (lab, 2026-12-23).
+            operation["status"] = "Failure"
+            operation["err"] = self.fail_on_wait[operation["description"]]
+            for path in operation["resources"].get("storage_volumes") or []:
+                _, pool, _, _, name = path.removeprefix("/1.0/").split("/")
+                self.volumes.pop((operation["project"], pool, name), None)
         return _sync(operation)

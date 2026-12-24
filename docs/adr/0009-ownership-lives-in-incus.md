@@ -27,6 +27,10 @@ names:
   - `user.corral.service=<name>` (instances) or `user.corral.volume=<name>` (volumes)
   - `user.corral.revision=<n>`, the revision it was created or last updated from
   - `user.corral.slot=a|b`, for blue-green services
+- The temporary copy that verifies a backup has an id of its own in `user.corral.stack`, and the id
+  of the stack it was made from in `user.corral.copy`. A call on the copy has to name both, so it can
+  never reach the original. The copies' network and its ACL belong to no stack and have
+  `user.corral.role=isolation` (ADR 0020, "As built: step 5").
 - **Plan observes by key, not by name.**
   - An object with the right name but no keys, or another stack's keys, is a conflict. Plan
     refuses it and never adopts it.

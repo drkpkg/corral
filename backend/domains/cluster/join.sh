@@ -140,8 +140,14 @@ Signed-By: /etc/apt/keyrings/zabbly.asc
 EOF
   apt-get update -qq
   package=$(apt-cache madison incus | awk -v v="1:$incus_version-" 'index($3, v) == 1 { print $3; exit }')
-  [ -n "$package" ] ||
-    die "the Zabbly repository no longer has Incus $incus_version; nothing joined (ADR 0001)"
+  if [ -z "$package" ]; then
+    offered=$(apt-cache madison incus | awk '$3 ~ /^1:/ { sub(/^1:/, "", $3); sub(/-.*/, "", $3); print $3 }' |
+      sort -uV | paste -sd ' ' -)
+    die "the Zabbly repository no longer has Incus $incus_version (it has: ${offered:-none}), and" \
+        "every member runs the same version (ADR 0001). Nothing joined. Upgrade the cluster first:" \
+        "on each member, 'sudo apt-get update && sudo apt-get install --only-upgrade incus" \
+        "incus-client'. When every member is online again, create a new join in corral's panel."
+  fi
   apt-get install -y -qq --no-install-recommends "incus=$package" "incus-client=$package" \
     btrfs-progs >/dev/null
   incus admin waitready --timeout 60 </dev/null

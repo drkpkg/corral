@@ -1,3 +1,4 @@
+import { now as clockNow } from '../core/clock';
 import { locale, t } from '../core/i18n';
 
 /**
@@ -109,8 +110,38 @@ export function formatAbsolute(when: string | number | null | undefined): string
   return `${day} ${time} (${zone})`;
 }
 
-/** Relative under 24 h ("hace 2 min"), absolute after ("13/10 18:40"). */
-export function formatWhen(when: string | number | null | undefined, now = Date.now()): string {
+/**
+ * A time on the wall clock of `zone`, with its name: "24/12 03:00 (America/La_Paz)". A schedule is
+ * written in the zone of corral's host, which the browser may not share. A zone the browser does
+ * not know gives the browser's own time and says so.
+ */
+export function formatInZone(when: string | number | null | undefined, zone: string | null | undefined): string {
+  const date = toDate(when);
+  if (!date) {
+    return UNKNOWN;
+  }
+  if (!zone) {
+    return formatAbsolute(when);
+  }
+  try {
+    const day = date.toLocaleDateString(locale(), { day: '2-digit', month: '2-digit', timeZone: zone });
+    const time = date.toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: zone });
+    return `${day} ${time} (${zone})`;
+  } catch {
+    return formatAbsolute(when);
+  }
+}
+
+/** The first line of a text from the backend that may carry a command's output. */
+export function firstLine(text: string | null | undefined): string {
+  return (text ?? '').trim().split('\n', 1)[0].trim();
+}
+
+/**
+ * Relative under 24 h ("hace 2 min"), absolute after ("13/10 18:40"). Without `now` it reads the
+ * clock, so the age shown in a template or a `computed` keeps counting.
+ */
+export function formatWhen(when: string | number | null | undefined, now = clockNow()): string {
   const date = toDate(when);
   if (!date) {
     return UNKNOWN;

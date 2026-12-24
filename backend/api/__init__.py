@@ -6,6 +6,7 @@ api_v1 = Blueprint("api_v1", __name__, url_prefix="/api/v1")
 
 from api import (  # noqa: E402,F401  (register routes on api_v1)
     auth_api,
+    backups_api,
     cluster_api,
     health_api,
     instances_api,

@@ -15,12 +15,15 @@ case "$1" in
         install -d -m 0750 -o corral -g corral /var/lib/corral
         if [ -f /etc/corral/corral.env ]; then
             systemctl daemon-reload || true
-            systemctl stop corral-worker.service corral.service 2>/dev/null || true
+            systemctl stop corral-worker.service corral-worker-long.service \
+                corral.service 2>/dev/null || true
             /usr/sbin/corral-manage db upgrade
             systemctl start corral.service
-            # The worker comes with phase 2: an install set up before it gets it enabled here.
-            systemctl enable corral-worker.service 2>/dev/null || true
-            systemctl start corral-worker.service
+            # An install set up before a worker existed gets it enabled here.
+            for worker in corral-worker.service corral-worker-long.service; do
+                systemctl enable "$worker" 2>/dev/null || true
+                systemctl start "$worker"
+            done
         else
             echo "corral is installed. Configure it with: sudo corral-setup"
         fi

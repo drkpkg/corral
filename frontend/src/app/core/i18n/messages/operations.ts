@@ -1,9 +1,24 @@
+import type { OperationKind } from '../../api-types';
+
 /** An operation (features/operations). */
 export const es = {
   heading: (id: number) => `Operación ${id}`,
-  eyebrowDelete: (stack: string) => `borrado de ${stack}`,
-  eyebrowApply: (stack: string) => `aplicar ${stack}`,
+  eyebrows: {
+    apply: (stack: string) => `aplicar ${stack}`,
+    delete: (stack: string) => `borrado de ${stack}`,
+    backup: (stack: string) => `copia de ${stack}`,
+    'backup-store': (stack: string) => `envío de la copia de ${stack}`,
+    'backup-check': (stack: string) => `comprobación de una copia de ${stack}`,
+    'backup-prune': (stack: string) => `limpieza de las copias de ${stack}`,
+    'backup-forget': (stack: string) => `borrado de una copia de ${stack}`,
+    'backup-verify': (stack: string) => `verificación de una copia de ${stack}`,
+    'verify-clear': (stack: string) => `borrado del clon temporal de ${stack}`,
+    'restore-import': (stack: string) => `importación de una copia en ${stack}`,
+    restore: (stack: string) => `restauración de ${stack}`,
+    'restore-clear': (stack: string) => `borrado de volúmenes de ${stack}`,
+  } satisfies Record<OperationKind, (stack: string) => string>,
   goToStack: 'Ir al stack',
+  goToBackups: 'Ir a las copias',
   madeBy: (who: string) => `Hecha por ${who}`,
   finished: (when: string) => `terminó ${when}`,
   progress: 'Progreso',
@@ -14,6 +29,20 @@ export const es = {
   unknownResult: 'Resultado desconocido.',
   unknownExplained:
     'Desconocido no es fallido: algo no se pudo confirmar a tiempo. Planifica de nuevo desde el stack: el plan propone solo lo que falta.',
+  unknownBackup: 'No se pudo confirmar el resultado.',
+  unknownRestore:
+    'Desconocido no es fallido: algo no se pudo confirmar a tiempo. La restauración se continúa desde la página del stack, y lo ya hecho no se repite.',
+  restoreNotFinished: 'La restauración no terminó. Desde la página del stack se continúa, o se borra lo que dejó.',
+  nothingDeleted: 'El borrado se paró aquí. Nada del stack se ha borrado.',
+  lastBackupOf: (stack: string) => `Es parte del borrado de ${stack}. Nada del stack se borra hasta que su última copia esté hecha.`,
+  copyNotCleared: 'Este fallo es del borrado del clon temporal y no dice nada de la copia. corral volverá a intentarlo.',
+  nextOperation: {
+    restore: (id: number) => `La operación ${id} es la siguiente de esta restauración.`,
+    deletion: (id: number) => `La operación ${id} es la siguiente de este borrado.`,
+    verification: (id: number) => `La operación ${id} borra el clon temporal.`,
+    other: (id: number) => `La operación ${id} es la siguiente.`,
+  },
+  goToNext: (id: number) => `Ir a la operación ${id}`,
   resume: 'Reanudar',
   resumeHint: 'Si el worker murió, retoma donde quedó.',
   readFailed: 'No se pudo leer la operación.',
@@ -22,9 +51,22 @@ export const es = {
 
 export const en: typeof es = {
   heading: (id) => `Operation ${id}`,
-  eyebrowDelete: (stack) => `delete ${stack}`,
-  eyebrowApply: (stack) => `apply ${stack}`,
+  eyebrows: {
+    apply: (stack) => `apply ${stack}`,
+    delete: (stack) => `delete ${stack}`,
+    backup: (stack) => `backup of ${stack}`,
+    'backup-store': (stack) => `backup upload of ${stack}`,
+    'backup-check': (stack) => `backup check of ${stack}`,
+    'backup-prune': (stack) => `cleanup of the backups of ${stack}`,
+    'backup-forget': (stack) => `delete of a backup of ${stack}`,
+    'backup-verify': (stack) => `verification of a backup of ${stack}`,
+    'verify-clear': (stack) => `delete of the temporary copy of ${stack}`,
+    'restore-import': (stack) => `import of a backup into ${stack}`,
+    restore: (stack) => `restore of ${stack}`,
+    'restore-clear': (stack) => `delete of volumes of ${stack}`,
+  },
   goToStack: 'Go to stack',
+  goToBackups: 'Go to backups',
   madeBy: (who) => `Made by ${who}`,
   finished: (when) => `finished ${when}`,
   progress: 'Progress',
@@ -35,6 +77,20 @@ export const en: typeof es = {
   unknownResult: 'Unknown result.',
   unknownExplained:
     'Unknown is not failed: something could not be confirmed in time. Plan again from the stack: the plan proposes only what is missing.',
+  unknownBackup: 'The result could not be confirmed.',
+  unknownRestore:
+    'Unknown is not failed: something could not be confirmed in time. The restore is continued from the stack page, and what is already done is not repeated.',
+  restoreNotFinished: 'The restore did not finish. From the stack page it can be continued, or what it left can be deleted.',
+  nothingDeleted: 'The delete stopped here. Nothing of the stack was deleted.',
+  lastBackupOf: (stack) => `It is part of the delete of ${stack}. Nothing of the stack is deleted until its last backup is done.`,
+  copyNotCleared: 'What failed is the delete of the temporary copy, which says nothing about the backup. corral will try again.',
+  nextOperation: {
+    restore: (id) => `Operation ${id} is the next one of this restore.`,
+    deletion: (id) => `Operation ${id} is the next one of this delete.`,
+    verification: (id) => `Operation ${id} deletes the temporary copy.`,
+    other: (id) => `Operation ${id} is the next one.`,
+  },
+  goToNext: (id) => `Go to operation ${id}`,
   resume: 'Resume',
   resumeHint: 'If the worker died, picks up where it left off.',
   readFailed: 'Could not read the operation.',

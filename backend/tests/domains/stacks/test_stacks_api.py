@@ -3,17 +3,21 @@ Stacks end to end against a simulated Incus (PLAN 2.2 to 2.5): revisions, secret
 the operation's steps, what it leaves in Incus, failures, and delete. Jobs run inline.
 """
 
+import copy
 import json
+from datetime import UTC, datetime
 
 import pytest
 
+from domains.backups.models import RecoveryKey, Target
+from domains.operations import runner
 from domains.operations.models import Operation, OperationStep
 from domains.stacks import actions, service
 from domains.stacks.models import Stack, StackSecret
 from infrastructure import probes
 from infrastructure.database import db
 from shared.encryption import decrypt
-from tests.domains.stacks.conftest import MANIFEST, OPERATOR, VIEWER
+from tests.domains.stacks.conftest import ADMIN, MANIFEST, OPERATOR, VIEWER
 
 pytestmark = pytest.mark.postgres
 KEY = "user.corral.stack"
@@ -427,6 +431,108 @@ def test_a_step_refuses_an_object_that_is_not_the_stacks(put, plan, apply, sim, 
 
 # -- delete -----------------------------------------------------------------------------------
 
+def _of_a_restore(sim, name, **keys):
+    (own,) = [v for v in sim.volumes.values() if v["config"].get("user.corral.volume")]
+    sim.volumes[("default", "corral", name)] = {"config": {
+        "user.corral.stack": own["config"]["user.corral.stack"], "user.corral.role": "pgdata",
+        "size": "2GiB", **{f"user.corral.{key}": value for key, value in keys.items()}}}
+
+
+def test_apply_waits_for_a_restore_that_did_not_finish(put, plan, apply, sim):
+    """A volume a restore imported and never put in place is that restore's to finish or to
+    delete (ADR 0020): until then the stack's own volume may not be where a plan expects it."""
+    put()
+    apply(plan()["id"])
+    _of_a_restore(sim, "corral-restore-aaaaaaaa-0", restore="aaaaaaaa-0000")
+    refused = plan(expect=409)
+    assert refused["problems"] == [
+        "restore aaaaaaaa-0000 did not finish: continue it or delete what it left (the stack's "
+        "page), then plan again"]
+
+
+def test_what_a_restore_kept_is_no_plans_business(put, plan, apply, sim):
+    """Kept volumes carry the stack's key and no `user.corral.volume`: no conflict, no work."""
+    put()
+    apply(plan()["id"])
+    _of_a_restore(sim, "corral-replaced-aaaaaaaa-0", replaced="aaaaaaaa-0000")
+    assert plan()["actions"] == []
+
+
+# -- a change that touches nothing in Incus -------------------------------------------------------
+
+BACKED = MANIFEST.replace("pgdata: {size: 2GiB}", "pgdata: {size: 2GiB, backup: true}") + (
+    "  backups:\n    schedule: '0 3 * * *'\n    target: nas\n"
+    "    pre: [{service: db, exec: [sh, -c, 'pg_dump shop > /var/lib/postgresql/data/dump']}]\n")
+
+
+@pytest.fixture
+def nas(stacks_app):
+    with stacks_app.app_context():
+        db.session.add_all([
+            Target(name="nas", kind="ftp", prefix="corral", settings_encrypted="",
+                   created_by="test"),
+            RecoveryKey(key_encrypted="", downloaded_at=datetime.now(UTC))])
+        db.session.commit()
+
+
+def test_backups_are_added_to_an_applied_stack_without_an_update(api, put, plan, apply, sim,
+                                                                 stacks_app, nas):
+    put()
+    apply(plan()["id"])
+    before = copy.deepcopy(sim.instances)
+    assert put(BACKED).status_code == 201
+    document = plan()
+    assert document["actions"] == []
+    assert document["notes"] == [
+        "backups: `0 3 * * *` to nas, keeps daily 7, reads the newest back `0 5 * * 0`, volumes "
+        "pgdata, a last backup before a delete",
+        "backups: pre runs in db: sh -c 'pg_dump shop > /var/lib/postgresql/data/dump' (at most "
+        "10m)"]
+    operation = apply(document["id"])
+    assert operation["status"] == "completed" and operation["steps"] == []
+    assert _stack(stacks_app).applied_revision == 2
+    assert copy.deepcopy(sim.instances) == before
+    # The instances still name revision 1, and the next plan finds nothing to do either.
+    put(BACKED.replace("0 3 * * *", "0 4 * * *").replace("target: nas", "target: nas\n"
+                                                         "    retention: {daily: 2, monthly: 1}"))
+    again = plan()
+    assert again["actions"] == [] and again["notes"][2] == (
+        "backups were: `0 3 * * *` to nas, keeps daily 7, reads the newest back `0 5 * * 0`, "
+        "volumes pgdata, a last backup before a delete")
+    apply(again["id"])
+    put(MANIFEST)
+    (note,) = plan()["notes"]
+    assert "no backup is taken on a schedule any more" in note
+
+
+def test_backups_with_another_change_are_still_an_update(put, plan, apply, nas):
+    put()
+    apply(plan()["id"])
+    put(BACKED.replace("POSTGRES_DB: shop", "POSTGRES_DB: other"))
+    assert any("phase 3" in p for p in plan(expect=409)["problems"])
+
+
+def test_a_key_that_is_no_revision_is_not_the_same_revision(put, plan, apply, sim, nas):
+    """Anybody with access to Incus may write the key."""
+    put()
+    apply(plan()["id"])
+    sim.instance("shop-db")["config"]["user.corral.revision"] = "1 or so"
+    put(BACKED)
+    assert any("phase 3" in p for p in plan(expect=409)["problems"])
+
+
+def test_backups_need_a_target_and_the_recovery_key_downloaded(put, plan, apply, nas,
+                                                               stacks_app):
+    put(BACKED.replace("target: nas", "target: s3"))
+    assert plan(expect=409)["problems"] == ["spec.backups.target: no backup target 's3'"]
+    with stacks_app.app_context():
+        db.session.execute(db.update(RecoveryKey).values(downloaded_at=None))
+        db.session.commit()
+    put(BACKED)
+    (problem,) = plan(expect=409)["problems"]
+    assert problem.startswith("spec.backups: the recovery key was not downloaded yet")
+
+
 def test_delete_destroys_everything_and_frees_the_name(api, put, plan, apply, sim, stacks_app):
     put()
     apply(plan()["id"])
@@ -487,7 +593,7 @@ def test_resume_refuses_a_finished_operation(api, put, plan, apply):
 
 def _abandoned(stacks_app, plan, apply, monkeypatch):
     """An applied plan whose job never ran, as if the worker died before or during it."""
-    monkeypatch.setattr(service, "_enqueue", lambda operation: None)
+    monkeypatch.setattr(runner, "queue", lambda operation: None)
     operation = apply(plan()["id"])
     monkeypatch.undo()
     return operation["id"]
@@ -534,12 +640,12 @@ def test_resume_is_refused_while_a_worker_holds_the_operation(api, put, plan, ap
         assert response.status_code == 409
         assert response.get_json()["title"] == "Being run"
         with stacks_app.app_context():
-            assert service.resume_abandoned() == []
+            assert runner.resume_abandoned() == []
     finally:
         with stacks_app.app_context():
             get_redis().delete(f"corral:operation:{operation_id}")
     with stacks_app.app_context():
-        assert service.resume_abandoned() == [operation_id]
+        assert runner.resume_abandoned() == [operation_id]
         assert db.session.get(Operation, operation_id).status == "completed"
 
 
@@ -549,20 +655,20 @@ def test_the_operation_lock_is_short_and_released(put, plan, apply, stacks_app):
     operation = apply(plan()["id"])
     with stacks_app.app_context():
         assert not get_redis().exists(f"corral:operation:{operation['id']}")
-    assert service.LOCK_TTL <= 60 and service.LOCK_RENEW < service.LOCK_TTL / 2
+    assert runner.LOCK_TTL <= 60 and runner.LOCK_RENEW < runner.LOCK_TTL / 2
 
 
 def test_a_living_worker_keeps_its_lock(stacks_app, monkeypatch):
     import time
 
     from infrastructure.redis import get_redis
-    monkeypatch.setattr(service, "LOCK_TTL", 1)
-    monkeypatch.setattr(service, "LOCK_RENEW", 0.2)
+    monkeypatch.setattr(runner, "LOCK_TTL", 1)
+    monkeypatch.setattr(runner, "LOCK_RENEW", 0.2)
     with stacks_app.app_context():
         lock = get_redis().lock("corral:operation:test-renew", timeout=1, blocking=False,
                                 thread_local=False)
         assert lock.acquire()
-        renewer = service._Renewer(lock)
+        renewer = runner.Renewer(lock)
         renewer.start()
         time.sleep(1.6)
         assert get_redis().exists("corral:operation:test-renew")   # renewed past its TTL
@@ -610,3 +716,24 @@ def test_a_blue_green_service_may_be_either_slot(api, put, plan, apply):
     assert apply(plan()["id"])["status"] == "completed"
     web = next(s for s in _listed(api)["services"] if s["name"] == "web")
     assert web["instances"] == ["shop-web-a", "shop-web-b"]
+
+
+@pytest.mark.parametrize("name", ["corral-verify-1", "corral-canary-1", "ingress-node09"])
+def test_the_names_corral_gives_are_no_stacks(put, name):
+    answer = put(MANIFEST.replace("name: shop", f"name: {name}"), name=name)
+    assert answer.status_code == 422 and "names starting with" in str(answer.get_json())
+    # The word is free where corral does not use it.
+    assert put(MANIFEST.replace("name: shop", "name: corral-verified"),
+               name="corral-verified").status_code == 201
+
+
+def test_the_isolated_network_is_never_the_stacks_network(api, sim):
+    """Every stack made from then on would reach nothing, and its neighbours the copies."""
+    sim.networks["corral-verify"] = {"name": "corral-verify", "type": "bridge", "managed": True,
+                                     "config": {"user.corral.role": "isolation"}}
+    sim.networks["lan"] = {"name": "lan", "type": "bridge", "managed": True, "config": {}}
+    refused = api.put("/api/v1/cluster/settings", json={"stack_network": "corral-verify"},
+                      headers=ADMIN)
+    assert refused.status_code == 422 and refused.get_json()["title"] == "Not a network for stacks"
+    assert api.put("/api/v1/cluster/settings", json={"stack_network": "lan"},
+                   headers=ADMIN).status_code == 200

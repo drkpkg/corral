@@ -1,0 +1,21 @@
+name: corral-backup-b268cc1c-0
+backend: btrfs
+pool: corral
+optimized: false
+optimized_header: false
+type: custom
+config:
+  volume:
+    config:
+      size: 1GiB
+      user.corral.backup: b268cc1c-2fb9-470f-98ff-75214e29cd98
+      user.corral.revision: "1"
+      user.corral.stack: 264d8fe6-ff66-4c12-a0a3-d7d2b552b4ce
+    description: ""
+    name: corral-backup-b268cc1c-0
+    type: custom
+    used_by: []
+    location: node01
+    content_type: filesystem
+    project: default
+    created_at: 2026-12-23T06:16:47.138610354Z

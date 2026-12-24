@@ -23,8 +23,9 @@ export const es = {
   drift: 'por aplicar',
   ingress: 'ingress',
   route: (host: string) => `Ruta ${host}`,
-  instance: (name: string, status: string, displaced: boolean) =>
-    `${name}, ${status}${displaced ? ', fuera del nodo de su stack' : ''}`,
+  instance: (name: string, status: string, displaced: boolean, copy: boolean) =>
+    `${name}, ${status}${displaced ? ', fuera del nodo de su stack' : ''}${copy ? ', clon temporal' : ''}`,
+  copyNote: 'corral lo creó para verificar una copia del stack y lo borrará después.',
   nodeTitle: (name: string, status: string, cpu: string, ram: string) =>
     `${name} · ${status} · CPU ${cpu} · RAM ${ram}`,
   cpu: 'CPU',
@@ -104,7 +105,9 @@ export const en: typeof es = {
   drift: 'to apply',
   ingress: 'ingress',
   route: (host) => `Route ${host}`,
-  instance: (name, status, displaced) => `${name}, ${status}${displaced ? ', off its stack’s node' : ''}`,
+  instance: (name, status, displaced, copy) =>
+    `${name}, ${status}${displaced ? ', off its stack’s node' : ''}${copy ? ', temporary copy' : ''}`,
+  copyNote: 'corral made it to verify a backup of the stack and will delete it afterwards.',
   nodeTitle: (name, status, cpu, ram) => `${name} · ${status} · CPU ${cpu} · RAM ${ram}`,
   cpu: 'CPU',
   ram: 'RAM',

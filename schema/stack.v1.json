@@ -365,41 +365,68 @@
          "else": {"not": {"required": ["mig"]}}}
       ]
     },
+    "cron": {
+      "type": "string", "maxLength": 100,
+      "pattern": "^[0-9*,/-]+( [0-9*,/-]+){4}$",
+      "description": "Five fields: minute, hour, day of the month, month, day of the week (0 and 7 are Sunday), with *, lists, ranges and steps, in the time zone of corral's host."
+    },
     "backups": {
       "type": "object",
       "additionalProperties": false,
       "required": ["schedule", "target"],
       "properties": {
-        "schedule": {"type": "string", "x-corral-change": "stack"},
-        "target": {"type": "string", "description": "A backup target declared on the cluster.",
+        "schedule": {"$ref": "#/$defs/cron", "x-corral-change": "stack"},
+        "target": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,29}$",
+                   "description": "The name of a backup target declared on the cluster.",
                    "x-corral-change": "stack"},
         "retention": {
-          "type": "object", "additionalProperties": false,
+          "type": "object", "additionalProperties": false, "minProperties": 1,
+          "description": "How many days, weeks and months keep their newest scheduled backup. A key left out keeps none (ADR 0020).",
+          "default": {"daily": 7},
           "x-corral-change": "stack",
           "properties": {
-            "daily": {"type": "integer", "minimum": 1, "x-corral-change": "stack"},
-            "weekly": {"type": "integer", "minimum": 0, "x-corral-change": "stack"},
-            "monthly": {"type": "integer", "minimum": 0, "x-corral-change": "stack"}
+            "daily": {"type": "integer", "minimum": 1, "maximum": 366,
+                      "x-corral-change": "stack"},
+            "weekly": {"type": "integer", "minimum": 1, "maximum": 520,
+                       "x-corral-change": "stack"},
+            "monthly": {"type": "integer", "minimum": 1, "maximum": 120,
+                        "x-corral-change": "stack"}
           }
         },
         "pre": {
-          "type": "array",
+          "type": "array", "maxItems": 10,
+          "description": "Commands run in order before the volumes are frozen. One that fails, fails the backup.",
           "x-corral-change": "stack",
           "items": {
             "type": "object", "additionalProperties": false, "required": ["service", "exec"],
             "properties": {
               "service": {"$ref": "#/$defs/entryName", "x-corral-change": "stack"},
               "exec": {"type": "array", "minItems": 1, "items": {"type": "string"},
-                       "x-corral-change": "stack"}
+                       "description": "Passed as written: ${...} is the instance's shell's, not corral's.",
+                       "x-corral-change": "stack"},
+              "timeout": {"$ref": "#/$defs/duration", "default": "10m",
+                          "description": "The command is ended when it takes longer.",
+                          "x-corral-change": "stack"}
             }
           }
         },
         "verify": {
           "type": "object", "additionalProperties": false,
+          "description": "When the newest backup is checked, and how far.",
+          "default": {"schedule": "0 5 * * 0"},
           "x-corral-change": "stack",
           "properties": {
-            "restore": {"type": "boolean", "x-corral-change": "stack"},
-            "probe": {"enum": ["ready"], "x-corral-change": "stack"}
+            "schedule": {"$ref": "#/$defs/cron", "default": "0 5 * * 0",
+                         "x-corral-change": "stack"},
+            "restore": {"type": "boolean", "default": false,
+                        "description": "Start an isolated temporary copy of the stack from it, whose ready probes must pass. Otherwise it is read back and compared with what was stored.",
+                        "x-corral-change": "stack"},
+            "beforeDelete": {"type": "boolean", "default": true,
+                             "description": "Take a last backup, checked as the scheduled ones are, before the stack is deleted.",
+                             "x-corral-change": "stack"},
+            "acceptUnknownSpool": {"type": "boolean", "default": false,
+                                   "description": "Make the copy although Incus does not say how much room its member has to unpack the backup in.",
+                                   "x-corral-change": "stack"}
           }
         }
       }

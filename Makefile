@@ -20,6 +20,7 @@ install: ## Create the backend and CLI virtualenvs with their pinned dependencie
 	test -d backend/.venv || $(PYTHON) -m venv backend/.venv
 	backend/.venv/bin/pip install -q --upgrade pip
 	backend/.venv/bin/pip install -q -r backend/requirements-dev.txt
+	packaging/fetch_restic.sh backend/.venv/bin/restic
 	backend/.venv/bin/pip install -q -e cli  # the end-to-end sign-in test drives the real CLI
 	test -d cli/.venv || $(PYTHON) -m venv cli/.venv
 	cli/.venv/bin/pip install -q --upgrade pip
@@ -41,14 +42,17 @@ check-frontend-styles: ## Every class is a design token, and no component carrie
 check-frontend-text: ## No template carries words of its own: every word is a message (ADR 0019)
 	$(BACKEND_PY) scripts/checks/check_frontend_text.py
 
-dev-up: ## Start the development PostgreSQL and Redis (loopback ports 55432, 56379)
+dev-up: ## Start the development PostgreSQL, Redis and S3 (loopback ports 55432, 56379, 57070)
 	$(COMPOSE) up -d --wait
 
 dev-down: ## Stop them (the database volume is kept)
 	$(COMPOSE) down
 
+# At most 12: each worker takes one of Redis's 16 databases.
+TEST_WORKERS ?= 12
+
 test-backend: ## Backend tests, including PostgreSQL, Redis and throwaway KDCs (krb5kdc)
-	cd backend && CORRAL_REQUIRE_KDC=1 .venv/bin/pytest
+	cd backend && CORRAL_REQUIRE_KDC=1 .venv/bin/pytest -n $(TEST_WORKERS)
 
 test-cli: ## CLI tests
 	cd cli && .venv/bin/pytest

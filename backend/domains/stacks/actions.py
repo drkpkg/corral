@@ -25,9 +25,16 @@ from domains.operations.dispatcher import (
     succeeded,
     unknown,
 )
-from domains.stacks import interpolation
+from domains.stacks import interpolation, vantage
 from infrastructure import probes
-from infrastructure.incus import Outcome, Owner, OwnershipError
+from infrastructure.incus import (
+    IncusError,
+    IncusUnreachable,
+    Outcome,
+    Owner,
+    OwnershipError,
+    ScopeError,
+)
 from infrastructure.incus.ownership import STACK_KEY
 
 
@@ -54,7 +61,7 @@ def _owner(ctx: StepContext) -> Owner:
     params = ctx.step.params
     return Owner(stack=ctx.extras["stack"], revision=ctx.extras["revision"],
                  service=params.get("service"), volume=params.get("volume"),
-                 slot=params.get("slot"))
+                 slot=params.get("slot"), copy_of=ctx.extras.get("copy_of"))
 
 
 def _ours(config: dict, ctx: StepContext) -> bool:
@@ -139,7 +146,8 @@ def create_instance(ctx: StepContext) -> StepResult:
     config = {key: _render(value, ctx) for key, value in params["config"].items()}
     operation = ctx.incus.create_instance(
         scope, _owner(ctx), name, source=params["source"], config=config,
-        devices=params["devices"], type_=params["type"], profiles=params["profiles"])
+        devices=params["devices"], type_=params["type"], profiles=params["profiles"],
+        ephemeral=params.get("ephemeral", False))
     return _wait(ctx, operation, f"instance {name} created", exists)
 
 
@@ -189,15 +197,41 @@ def delete_instance(ctx: StepContext) -> StepResult:
 
 # -- probes -------------------------------------------------------------------------------------
 
-def _address(ctx: StepContext) -> str | None:
-    state = ctx.incus.instance_state(_scope(ctx), ctx.step.params["name"])
-    for address in ((state.get("network") or {}).get("eth0") or {}).get("addresses") or []:
+def address_of(incus, scope, name: str) -> str | None:
+    """The IPv4 address of an instance's `eth0`. A VM's guest may have given the interface
+    another name (`enp5s0`), so it is found by its MAC, which Incus chose and keeps."""
+    network = incus.instance_state(scope, name).get("network") or {}
+    found = network.get("eth0")
+    if found is None and network:
+        instance = incus.find_instance(scope, name)
+        mac = instance.config.get("volatile.eth0.hwaddr") if instance else None
+        found = next((nic for nic in network.values() if mac and nic.get("hwaddr") == mac), None)
+    for address in (found or {}).get("addresses") or []:
         if address.get("family") == "inet" and address.get("scope") == "global":
             return address.get("address")
     return None
 
 
 def _probe_once(ctx: StepContext, probe: dict) -> tuple[str, str]:
+    """An error of Incus is not the service's answer. A service whose instance has stopped did
+    answer: it is not ready."""
+    try:
+        result = _probe(ctx, probe)
+        if result[0] != probes.UNKNOWN:
+            return result
+        status, why = _status(ctx), result[1]
+    except (IncusError, IncusUnreachable, ScopeError) as error:
+        why = str(error)
+        try:
+            status = _status(ctx)
+        except (IncusError, IncusUnreachable):
+            return probes.UNKNOWN, why
+    if status == "Running":
+        return probes.UNKNOWN, why
+    return probes.FAIL, f"its instance is {(status or 'gone').lower()} ({why})"
+
+
+def _probe(ctx: StepContext, probe: dict) -> tuple[str, str]:
     if "exec" in probe:
         operation = ctx.incus.exec(_scope(ctx), _owner(ctx), ctx.step.params["name"],
                                    probe["exec"])
@@ -208,13 +242,13 @@ def _probe_once(ctx: StepContext, probe: dict) -> tuple[str, str]:
         if code == 0:
             return probes.PASS, "exec returned 0"
         return probes.FAIL, f"exec returned {code}"
-    address = _address(ctx)
+    address = address_of(ctx.incus, _scope(ctx), ctx.step.params["name"])
     if address is None:
         return probes.UNKNOWN, "the instance has no IPv4 address on eth0 yet"
     if "tcp" in probe:
-        return probes.tcp(address, probe["tcp"]["port"])
+        return vantage.of(ctx).tcp(address, probe["tcp"]["port"])
     http = probe["http"]
-    return probes.http(address, http["port"], http["path"], http["expect"])
+    return vantage.of(ctx).http(address, http["port"], http["path"], http["expect"])
 
 
 def probe_ready(ctx: StepContext) -> StepResult:

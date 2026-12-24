@@ -1,6 +1,7 @@
 import { computed, signal } from '@angular/core';
 
 import * as activity from './messages/activity';
+import * as backups from './messages/backups';
 import * as common from './messages/common';
 import * as dashboard from './messages/dashboard';
 import * as format from './messages/format';
@@ -44,6 +45,7 @@ const DICTIONARIES = {
     map: map.es,
     nodes: nodes.es,
     storage: storage.es,
+    backups: backups.es,
     images: images.es,
     settings: settings.es,
     plans: plans.es,
@@ -63,6 +65,7 @@ const DICTIONARIES = {
     map: map.en,
     nodes: nodes.en,
     storage: storage.en,
+    backups: backups.en,
     images: images.en,
     settings: settings.en,
     plans: plans.en,

@@ -147,6 +147,14 @@ def test_create_stamps_the_owner_keys(scope, fake):
     assert operation.path.startswith("/1.0/operations/")
 
 
+@pytest.mark.parametrize("ephemeral", [False, True])
+def test_create_says_whether_the_instance_outlives_its_stop(scope, fake, ephemeral):
+    fake.routes[("POST", "/1.0/instances")] = "instance_create"
+    client_for(fake).create_instance(scope, OWNER, "x", source={"type": "none"},
+                                     ephemeral=ephemeral)
+    assert json.loads(fake.sent("POST")[-1].read())["ephemeral"] is ephemeral
+
+
 def test_create_refuses_ownership_keys_from_the_caller(incus, scope, fake):
     with pytest.raises(OwnershipError, match="written by the client"):
         incus.create_instance(scope, OWNER, "x", source={"type": "none"},

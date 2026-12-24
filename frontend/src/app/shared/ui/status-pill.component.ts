@@ -34,7 +34,7 @@ const LOOKS: { [K in keyof Messages['status']]: { [S in keyof Messages['status']
   stack: {
     new: ['neutral', 'square'], applying: ['info', 'spin'], active: ['success', 'dot'],
     failed: ['danger', 'cross'], unknown: ['unknown', 'ring'], deleting: ['info', 'spin'],
-    deleted: ['neutral', 'square'],
+    deleted: ['neutral', 'square'], restoring: ['info', 'spin'],
   },
   operation: {
     pending: ['neutral', 'square'], running: ['info', 'spin'], completed: ['success', 'check'],
@@ -45,6 +45,21 @@ const LOOKS: { [K in keyof Messages['status']]: { [S in keyof Messages['status']
     failed: ['danger', 'cross'], unknown: ['unknown', 'ring'], skipped: ['neutral', 'square'],
   },
   plan: { ready: ['info', 'pause'], applied: ['success', 'check'], stale: ['neutral', 'square'] },
+  backup: {
+    running: ['info', 'spin'], stored: ['info', 'dot'], readable: ['success', 'dot'],
+    verified: ['success', 'check'], failed: ['danger', 'cross'], unknown: ['unknown', 'ring'], deleting: ['info', 'spin'],
+    'delete-failed': ['danger', 'cross'],
+  },
+  schedule: {
+    scheduled: ['neutral', 'dot'], running: ['info', 'spin'], waiting: ['neutral', 'pause'],
+    failed: ['danger', 'cross'], 'not-started': ['danger', 'triangle'], unreadable: ['danger', 'triangle'],
+    unverified: ['danger', 'triangle'], 'copy-left': ['warning', 'triangle'],
+  },
+  run: { completed: ['success', 'check'], failed: ['danger', 'cross'], missed: ['danger', 'triangle'] },
+  restore: {
+    running: ['info', 'spin'], completed: ['success', 'check'], failed: ['danger', 'cross'],
+    unknown: ['unknown', 'ring'],
+  },
 };
 
 const TONE_CLASSES: Record<Tone, string> = {

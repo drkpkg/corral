@@ -23,9 +23,11 @@ import os
 import re
 import ssl
 import tempfile
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
+import httpcore
 import httpx
 
 from infrastructure.incus.errors import (
@@ -33,15 +35,19 @@ from infrastructure.incus.errors import (
     IncusError,
     IncusUnreachable,
     NotFound,
+    OwnershipError,
     PreconditionFailed,
     ScopeError,
 )
 from infrastructure.incus.operations import Operation, OperationResult, Outcome, outcome_of
 from infrastructure.incus.ownership import (
+    PREFIX,
+    ROLE_KEY,
     UNMANAGED,
     Owner,
     Unmanaged,
     check_owner,
+    check_role,
     refuse_caller_keys,
 )
 from infrastructure.incus.scope import _MINT, Scope
@@ -53,8 +59,13 @@ PROJECT_SCOPED = re.compile(
     r"^/1\.0/(instances|images|profiles|networks|network-acls|network-zones)(/|$)"
     r"|^/1\.0/storage-pools/[^/]+/(volumes|buckets)(/|$)"
 )
+# The list of operations takes a project or none: a join token belongs to no project.
+PROJECT_OPTIONAL = re.compile(r"^/1\.0/operations$")
 _ERRORS = {404: NotFound, 412: PreconditionFailed}
 LOG_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*\.log$")
+_EXEC_LOG = re.compile(r"/1\.0/instances/([^/]+)/logs/exec-output/[\w.-]+")
+_IDMAP = "volatile.idmap.last"      # how the files of a volume are shifted, as last applied
+_IMPORT = "Restoring custom volume backup"     # what Incus calls the import of a custom volume
 
 
 @dataclass(frozen=True)
@@ -76,6 +87,65 @@ class JoinToken:
 
 def _seg(name: str) -> str:
     return quote(name, safe="")
+
+
+def _operation(found: dict) -> Operation:
+    """An operation as Incus lists it."""
+    return Operation(id=found["id"], path=f"{API}/operations/{_seg(found['id'])}",
+                     description=found.get("description") or "",
+                     resources=found.get("resources") or {}, metadata=found.get("metadata") or {},
+                     location=found.get("location") or "")
+
+
+def global_addresses(state: dict) -> list[str]:
+    """The addresses an instance's state lists that another host could reach it by."""
+    return [address["address"] for nic in (state.get("network") or {}).values()
+            for address in nic.get("addresses") or []
+            if address.get("scope") == "global" and address.get("address")]
+
+
+def users(obj: dict) -> list[tuple[str, str, str]]:
+    """(kind, name, project) of what Incus lists as using an object: `instances`, `profiles`..."""
+    found = []
+    for path in obj.get("used_by") or []:
+        parts = urlsplit(path)
+        kind, _, name = parts.path.removeprefix(f"{API}/").partition("/")
+        found.append((kind, unquote(name), parse_qs(parts.query).get("project", ["default"])[0]))
+    return found
+
+
+class PortStream:
+    """A connection to a port of an instance, through Incus. Used as a context manager."""
+
+    def __init__(self, response: httpx.Response):
+        self._response, self._stream = response, response.extensions["network_stream"]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def send(self, data: bytes, timeout: float) -> None:
+        self._do(self._stream.write, data, timeout)
+
+    def receive(self, limit: int, timeout: float) -> bytes:
+        """What arrived, or nothing once the other side has closed."""
+        return self._do(self._stream.read, limit, timeout)
+
+    @staticmethod
+    def _do(call, *args):
+        """httpx gives this stream as httpcore has it, with httpcore's own errors."""
+        try:
+            return call(*args)
+        except httpcore.TimeoutException:
+            raise TimeoutError from None
+        except httpcore.NetworkError as error:
+            raise ConnectionError(type(error).__name__) from None
+
+    def close(self) -> None:
+        self._stream.close()
+        self._response.close()
 
 
 def _load_client_certificate(context: ssl.SSLContext, cert_pem: str, key_pem: str) -> None:
@@ -161,12 +231,15 @@ class IncusClient:
     # -- transport -----------------------------------------------------------------------
 
     def _request(self, method: str, path: str, *, scope: Scope | None = None,
-                 params: dict | None = None, json=None, content: bytes | None = None,
+                 params: dict | None = None, json=None,
+                 content: bytes | Iterable[bytes] | None = None,
                  headers: dict | None = None, timeout: float | None = None,
                  stream: bool = False, address: str | None = None) -> httpx.Response:
         """`stream=True` leaves the body unread: the caller reads it and closes the response.
         `address` sends the request to that member only, with no failover: another member
-        would answer for itself."""
+        would answer for itself. A `content` that is an iterator is sent as it is produced, and
+        only with an `address`: it cannot be sent twice. What it raises goes on as it is, and
+        the connection is closed with the request unfinished."""
         if "?" in path:
             raise ScopeError(f"query strings go in params, not in the path: {path}")
         params = dict(params or {})
@@ -175,7 +248,8 @@ class IncusClient:
         if PROJECT_SCOPED.match(path):
             if scope is None or not (scope.project or scope.all_projects):
                 raise ScopeError(f"{method} {path} is project-scoped and has no project Scope")
-        elif scope is not None and (scope.project or scope.all_projects):
+        elif scope is not None and (scope.project or scope.all_projects) \
+                and not PROJECT_OPTIONAL.match(path):
             raise ScopeError(f"{method} {path} is not project-scoped; it takes a member Scope")
         if scope is not None:
             if scope.read_only and method != "GET":
@@ -219,7 +293,9 @@ class IncusClient:
 
     def _call(self, method: str, path: str, **kwargs):
         """Returns a Resource for a sync answer, an Operation for an async one; raises on error."""
-        response = self._request(method, path, **kwargs)
+        return self._answer(self._request(method, path, **kwargs), method, path)
+
+    def _answer(self, response: httpx.Response, method: str, path: str):
         try:
             body = response.json()
         except ValueError:
@@ -236,15 +312,19 @@ class IncusClient:
         return Resource(data=body.get("metadata"), etag=response.headers.get("etag"))
 
     def _owned(self, kind: str, name: str, path: str, scope: Scope,
-               owner: Owner | Unmanaged) -> Resource:
+               owner: Owner | Unmanaged, *, exact: bool = False) -> Resource:
         resource = self._call("GET", path, scope=scope)
-        check_owner(kind, name, resource.config, owner)
+        check_owner(kind, name, resource.config, owner, exact=exact)
         return resource
 
     # -- cluster -------------------------------------------------------------------------
 
     def server(self) -> dict:
         return self._call("GET", API).data
+
+    def server_config(self, member: Scope) -> dict:
+        """The server keys one member holds for itself, `storage.backups_volume` among them."""
+        return (self._call("GET", API, scope=member).data or {}).get("config") or {}
 
     def members(self) -> list[dict]:
         return self._call("GET", f"{API}/cluster/members", params={"recursion": 1}).data
@@ -425,15 +505,19 @@ class IncusClient:
     def create_instance(self, scope: Scope, owner: Owner | Unmanaged, name: str, *,
                         source: dict, config: dict | None = None, devices: dict | None = None,
                         type_: str = "container", start: bool = False,
-                        profiles: list[str] | None = None) -> Operation:
-        """`profiles=None` leaves Incus's default (the project's `default` profile); a list,
+                        profiles: list[str] | None = None,
+                        ephemeral: bool = False) -> Operation:
+        """`ephemeral`: Incus deletes it when it stops, whoever or whatever stops it.
+
+        `profiles=None` leaves Incus's default (the project's `default` profile); a list,
         even empty, is exactly the profiles the instance gets. With UNMANAGED the instance gets
         no `user.corral.*` key at all: it is made by hand, through corral (ADR 0017)."""
         config = dict(config or {})
         refuse_caller_keys(config)
         keys = {} if owner is UNMANAGED else owner.keys()
         body = {"name": name, "type": type_, "source": source,
-                "config": {**config, **keys}, "devices": devices or {}, "start": start}
+                "config": {**config, **keys}, "devices": devices or {}, "start": start,
+                "ephemeral": ephemeral}
         if profiles is not None:
             body["profiles"] = list(profiles)
         return self._call("POST", f"{API}/instances", scope=scope, json=body)
@@ -547,13 +631,37 @@ class IncusClient:
             response.close()
 
     def exec_log(self, scope: Scope, path: str, limit: int = 4000) -> str:
-        """The recorded stdout or stderr of an exec (`metadata.output` names the paths)."""
-        if not re.match(r"^/1\.0/instances/[^/]+/logs/exec-output/[\w.-]+$", path):
+        """The last `limit` bytes of the recorded stdout or stderr of an exec (`metadata.output`
+        names the paths). Incus keeps all a command prints, whatever its size, so only the end
+        is asked for, and no more than that is held."""
+        if not _EXEC_LOG.fullmatch(path):
             raise ScopeError(f"not an exec output path: {path}")
-        response = self._request("GET", path, scope=scope)
-        if response.status_code >= 400:
-            return ""
-        return response.text[-limit:]
+        response = self._request("GET", path, scope=scope, stream=True,
+                                 headers={"Range": f"bytes=-{limit}"})
+        end = bytearray()
+        try:
+            if response.status_code >= 400:
+                return ""
+            for chunk in response.iter_bytes(1 << 16):
+                end += chunk
+                del end[:-limit]
+        except httpx.HTTPError as error:
+            raise IncusUnreachable(f"GET {path}: the answer was cut "
+                                   f"({type(error).__name__})") from None
+        finally:
+            response.close()
+        return end.decode(errors="replace")
+
+    def delete_exec_log(self, scope: Scope, owner: Owner, name: str, path: str) -> None:
+        """What an exec printed stays in the instance's volume until it is deleted."""
+        match = _EXEC_LOG.fullmatch(path)
+        if match is None or match[1] != _seg(name):
+            raise ScopeError(f"not an exec output of {name}: {path}")
+        self._owned("instance", name, f"{API}/instances/{_seg(name)}", scope, owner)
+        try:
+            self._call("DELETE", path, scope=scope)
+        except NotFound:
+            pass
 
     def exec(self, scope: Scope, owner: Owner, name: str, command: list[str], *,
              environment: dict | None = None) -> Operation:
@@ -816,6 +924,95 @@ class IncusClient:
         """The bridge's DHCP leases, static reservations included (`type: static`)."""
         return self._call("GET", f"{API}/networks/{_seg(name)}/leases", scope=scope).data or []
 
+    # What corral makes for itself: a network and its ACL, which no stack owns. `role` is in their
+    # config, and a write to one without it is refused (ownership.check_role).
+
+    def create_network(self, scope: Scope, name: str, role: str, *, config: dict,
+                       description: str) -> None:
+        """A managed bridge on every member: Incus takes one pending definition for each and then
+        the network itself. One that was cut in between is `Pending` and holds no config; it is
+        finished with the members it lacks."""
+        refuse_caller_keys(config)
+        found = self.find_network(scope, name)
+        defined = set()
+        if found is not None:
+            if found.data.get("status") != "Pending" or found.config:
+                check_role("network", name, found.config, role)
+                return
+            defined = set(found.data.get("locations") or [])
+        for member in self.members():
+            if member["server_name"] not in defined:
+                target = Scope(project=scope.project, target=member["server_name"], _token=_MINT)
+                self._call("POST", f"{API}/networks", scope=target,
+                           json={"name": name, "type": "bridge"})
+        self._call("POST", f"{API}/networks", scope=scope, timeout=120, json={
+            "name": name, "type": "bridge", "description": description,
+            "config": {**config, ROLE_KEY: role}})
+
+    def replace_network(self, scope: Scope, name: str, role: str, change: dict,
+                        unset: Iterable[str] = ()) -> None:
+        """Set and unset keys of the network's config: a PUT, atomic with the read that found the
+        role (If-Match)."""
+        refuse_caller_keys(change)
+        path = f"{API}/networks/{_seg(name)}"
+        current = self._call("GET", path, scope=scope)
+        check_role("network", name, current.config, role)
+        kept = {key: value for key, value in current.config.items() if key not in set(unset)}
+        self._call("PUT", path, scope=scope, timeout=120,
+                   headers={"If-Match": current.etag} if current.etag else None,
+                   json={"config": {**kept, **change},
+                         "description": current.data.get("description") or ""})
+
+    def find_network(self, scope: Scope, name: str) -> Resource | None:
+        try:
+            return self.network(scope, name)
+        except NotFound:
+            return None
+
+    def find_network_acl(self, scope: Scope, name: str) -> Resource | None:
+        try:
+            return self._call("GET", f"{API}/network-acls/{_seg(name)}", scope=scope)
+        except NotFound:
+            return None
+
+    def put_network_acl(self, scope: Scope, name: str, role: str, *, egress: list[dict],
+                        ingress: list[dict], description: str) -> None:
+        """Create the ACL, or replace all of one that has the role. Always with its whole body:
+        a PATCH that has rules and no `config` ends the connection (Incus 7.8, lab,
+        2026-12-23)."""
+        body = {"description": description, "egress": egress, "ingress": ingress,
+                "config": {ROLE_KEY: role}}
+        found = self.find_network_acl(scope, name)
+        if found is None:
+            self._call("POST", f"{API}/network-acls", scope=scope, json={"name": name, **body})
+            return
+        check_role("network ACL", name, found.config, role)
+        self._call("PUT", f"{API}/network-acls/{_seg(name)}", scope=scope, json=body,
+                   timeout=120, headers={"If-Match": found.etag} if found.etag else None)
+
+    def port_forward(self, scope: Scope, owner: Owner, name: str, address: str,
+                     port: int) -> PortStream:
+        """A connection to a port of the instance, made by Incus from inside it. Incus 7.5.1 does
+        not check that the address is the instance's own, so it is checked here: `127.0.0.1`, or
+        one its state lists. A port that refuses is a 500 with the reason in its text."""
+        instance = f"{API}/instances/{_seg(name)}"
+        self._owned("instance", name, instance, scope, owner)
+        if address != "127.0.0.1" and address not in global_addresses(
+                self.instance_state(scope, name)):
+            raise ScopeError(f"{address} is not an address of instance {name}")
+        path = f"{instance}/port-forward"
+        response = self._request("POST", path, scope=scope, stream=True,
+                                 json={"address": address, "port": port},
+                                 headers={"Upgrade": "tcp", "Connection": "Upgrade"})
+        if response.status_code == 101:
+            return PortStream(response)
+        try:
+            response.read()
+            self._answer(response, "POST", path)            # raises what Incus said
+        finally:
+            response.close()
+        raise IncusError(response.status_code, "it did not open the port", "POST", path)
+
     # -- custom volumes ------------------------------------------------------------------
 
     def _volume_path(self, pool: str, name: str = "") -> str:
@@ -848,10 +1045,14 @@ class IncusClient:
         path = f"{API}/storage-pools/{_seg(pool)}/volumes/{_seg(volume_type)}/{_seg(name)}/state"
         if scope.target is None:
             return self._call("GET", path, scope=scope).data
-        address = self._check_member(scope.target).get("url")
+        return self._call("GET", path, scope=scope,
+                          address=self._member_address(scope.target, "GET", path)).data
+
+    def _member_address(self, member: str, method: str, path: str) -> str:
+        address = self._check_member(member).get("url")
         if not address:
-            raise IncusError(0, f"cluster member {scope.target!r} has no address", "GET", path)
-        return self._call("GET", path, scope=scope, address=address).data
+            raise IncusError(0, f"cluster member {member!r} has no address", method, path)
+        return address
 
     def create_volume(self, scope: Scope, owner: Owner, pool: str, name: str, *, size: str,
                       config: dict | None = None) -> None:
@@ -865,6 +1066,177 @@ class IncusClient:
         path = self._volume_path(pool, name)
         self._owned("volume", name, path, scope, owner)
         self._call("DELETE", path, scope=scope)
+
+    def volume_snapshots(self, scope: Scope, pool: str, name: str) -> list[str]:
+        listed = self._call("GET", f"{self._volume_path(pool, name)}/snapshots", scope=scope,
+                            params={"recursion": 1}).data or []
+        return [s["name"].rpartition("/")[2] for s in listed]
+
+    def snapshot_volume(self, scope: Scope, owner: Owner, pool: str, name: str,
+                        snapshot: str) -> Operation:
+        path = self._volume_path(pool, name)
+        self._owned("volume", name, path, scope, owner)
+        return self._call("POST", f"{path}/snapshots", scope=scope, json={"name": snapshot})
+
+    def delete_volume_snapshot(self, scope: Scope, owner: Owner, pool: str, name: str,
+                               snapshot: str) -> Operation:
+        path = self._volume_path(pool, name)
+        self._owned("volume", name, path, scope, owner)
+        return self._call("DELETE", f"{path}/snapshots/{_seg(snapshot)}", scope=scope)
+
+    def copy_volume_snapshot(self, scope: Scope, owner: Owner, pool: str, name: str,
+                             snapshot: str, copy: str) -> Operation:
+        """A new volume from a snapshot, with `owner`'s keys and not the source's. It keeps the
+        source's id map: the copy's files are owned as that map left them, and an export of the
+        copy then says so in its index (lab, 2026-12-23)."""
+        path = self._volume_path(pool, name)
+        source = self._owned("volume", name, path, scope, owner=Owner(owner.stack, 0))
+        kept = {key: source.config[key] for key in ("size", _IDMAP) if source.config.get(key)}
+        body = {"name": copy, "type": "custom", "content_type": "filesystem",
+                "config": {**kept, **owner.keys()},
+                "source": {"type": "copy", "pool": pool, "name": f"{name}/{snapshot}",
+                           "volume_only": True}}
+        return self._call("POST", self._volume_path(pool), scope=scope, json=body)
+
+    def export_volume(self, scope: Scope, owner: Owner, pool: str, name: str) -> Iterator[bytes]:
+        """The volume as an uncompressed tar, streamed with nothing kept on the member
+        (`direct_backup`). Incus answers 200 before it knows how it ends: the reader has to
+        check that the archive is whole."""
+        path = self._volume_path(pool, name)
+        self._owned("volume", name, path, scope, owner)
+        response = self._request("POST", f"{path}/backups", scope=scope, stream=True, timeout=3600,
+                                 headers={"Accept": "application/octet-stream"},
+                                 json={"volume_only": True, "optimized_storage": False,
+                                       "compression_algorithm": "none"})
+        try:
+            if response.is_error or "json" in response.headers.get("content-type", ""):
+                response.read()
+                _text(response, path)           # raises
+                raise IncusError(response.status_code, "it did not stream the volume", "POST", path)
+            yield from response.iter_bytes(1 << 20)
+        except httpx.HTTPError as error:
+            raise IncusUnreachable(f"POST {path}/backups: the stream was cut "
+                                   f"({type(error).__name__})") from None
+        finally:
+            response.close()
+
+    # -- a restore's volumes (ADR 0020, "As built: step 3") -------------------------------
+    # Measured on Incus 7.8 (lab/README.md, "Volume import for a restore"). Incus checks a
+    # volume's name on one member only, so two members can each hold one of the same name, and
+    # an untargeted call on that name then answers 500. Every call here names its member, and a
+    # new name is looked for on all of them first.
+
+    def _restore_scope(self, scope: Scope, what: str) -> None:
+        if not scope.project or not scope.target:
+            raise ScopeError(f"{what} names its project and its member")
+
+    def _holders(self, scope: Scope, pool: str, name: str) -> list[str]:
+        """The members that hold a custom volume of this name in the scope's project."""
+        everywhere = Scope(project=scope.project, _token=_MINT)
+        return sorted(v.get("location") or "" for v in self.list_volumes(everywhere, pool) or []
+                      if v.get("type") == "custom" and v.get("name") == name)
+
+    def _refuse_taken(self, scope: Scope, pool: str, name: str) -> None:
+        holders = self._holders(scope, pool, name)
+        if holders:
+            raise OwnershipError(f"a volume named {name} already exists in pool {pool} "
+                                 f"(on {', '.join(holders)}); nothing is put in its place")
+
+    def import_volume(self, scope: Scope, owner: Owner, pool: str, name: str,
+                      archive: Callable[[dict], Iterable[bytes]]) -> Operation:
+        """A new volume from the archive of an export, sent as it is produced. `archive` is
+        called with the keys the volume must have: Incus takes a volume's whole config from the
+        archive's index, and reads `X-Incus-config` for nothing.
+
+        The volume is born a restore's incoming one, or part of a temporary copy, never a
+        stack's own: it is listed before it is complete, and a failed import shows it until the
+        end. The request goes to the
+        member's own address (five times faster than through another member). Incus answers
+        only once it has the whole body, and it cannot tell an archive cut between two files
+        from a whole one: `archive` must raise unless it reached the end, which closes the
+        connection and leaves nothing."""
+        self._restore_scope(scope, "an import")
+        if not (owner.restore or owner.copy_of):
+            raise OwnershipError(f"volume {name}: an imported volume belongs to a restore, "
+                                 f"until that restore puts it in place, or to a temporary copy")
+        self._refuse_taken(scope, pool, name)
+        path = f"{self._volume_path(pool)}/custom"
+        address = self._member_address(scope.target, "POST", path)
+        body = archive(owner.keys())
+        try:
+            # No X-Incus-type: `iso` makes a volume whose content is the archive itself.
+            response = self._request(
+                "POST", path, scope=scope, content=body, timeout=3600, address=address,
+                headers={"Content-Type": "application/octet-stream", "X-Incus-name": name})
+        finally:
+            close = getattr(body, "close", None)
+            if close is not None:
+                close()
+        operation = self._answer(response, "POST", path)
+        if not isinstance(operation, Operation):
+            raise IncusError(response.status_code, "the import answered no operation", "POST", path)
+        return operation
+
+    def find_volume_import(self, scope: Scope, pool: str, name: str) -> Operation | None:
+        """The import that is making this volume now, or None. Incus names the volume in the
+        operation's resources and the member in its `location`, lists it on every member, and
+        does not let it be cancelled. One that has ended is not returned, whatever its end."""
+        self._restore_scope(scope, "an import")
+        resource = self._volume_path(pool, name)
+        for found, touched in self._running(scope):
+            if found.description == _IMPORT and resource in touched \
+                    and found.location == scope.target:
+                return found
+        return None
+
+    def _running(self, scope: Scope) -> Iterator[tuple[Operation, set[str]]]:
+        """The operations of the scope's project that run on any member, each with the paths of
+        the objects it names."""
+        everywhere = Scope(project=scope.project, _token=_MINT)
+        listed = self._call("GET", f"{API}/operations", scope=everywhere,
+                            params={"recursion": 1}).data or {}
+        for found in listed.get("running") or []:
+            if found.get("id"):
+                operation = _operation(found)
+                yield operation, {path.partition("?")[0] for paths in operation.resources.values()
+                                  for path in paths or []}
+
+    def running_on(self, scope: Scope, instances: Iterable[str],
+                   volumes: Iterable[tuple[str, str]]) -> list[Operation]:
+        """The operations that run now on any of these instances, or of these custom volumes
+        (pool, name), whoever asked for them."""
+        wanted = {f"{API}/instances/{_seg(name)}" for name in instances} \
+            | {self._volume_path(pool, name) for pool, name in volumes}
+        return [found for found, touched in self._running(scope) if wanted & touched]
+
+    def rename_volume(self, scope: Scope, owner: Owner, pool: str, name: str,
+                      new_name: str) -> Resource:
+        """Incus answers at once, and refuses while a running instance has the volume. A stopped
+        instance's device follows the new name. 30 s is too short a wait: Incus 7.5.1 took
+        30.2 s for one (PLAN 0.10)."""
+        self._restore_scope(scope, "a rename")
+        path = self._volume_path(pool, name)
+        self._owned("volume", name, path, scope, owner, exact=True)
+        self._refuse_taken(scope, pool, new_name)
+        return self._call("POST", path, scope=scope, json={"name": new_name}, timeout=120)
+
+    def retag_volume(self, scope: Scope, owner: Owner, pool: str, name: str, to: Owner) -> None:
+        """Replace the volume's `user.corral.*` keys with `to`'s, inside its stack, atomically
+        with the read that checked them (If-Match). The rest of its config goes back as read."""
+        self._restore_scope(scope, "a retag")
+        if to.stack != owner.stack:
+            raise OwnershipError(f"volume {name} stays in stack {owner.stack}")
+        path = self._volume_path(pool, name)
+        current = self._owned("volume", name, path, scope, owner, exact=True)
+        if not current.etag:
+            raise IncusError(0, "the volume came without an ETag, so the write would not be "
+                                "atomic with the read", "PUT", path)
+        kept = {key: value for key, value in current.config.items() if not key.startswith(PREFIX)}
+        body = {"config": {**kept, **to.keys()},
+                "description": current.data.get("description") or ""}
+        self._call("PUT", path, scope=scope, json=body, headers={"If-Match": current.etag})
+        # Read back: a PUT that Incus accepted and did not apply would pass for a retag.
+        self._owned("volume", name, path, scope, to, exact=True)
 
     # -- images --------------------------------------------------------------------------
     # The image cache: what instances were created from, kept until `images.remote_cache_expiry`
@@ -885,6 +1257,13 @@ class IncusClient:
         return self._call("DELETE", f"{API}/images/{_seg(fingerprint)}", scope=scope)
 
     # -- operations ----------------------------------------------------------------------
+
+    def find_operation(self, path: str) -> Operation | None:
+        """An operation somebody recorded, or None once Incus has forgotten it."""
+        try:
+            return _operation(self._call("GET", path).data)
+        except NotFound:
+            return None
 
     def wait(self, operation: Operation, timeout: float) -> OperationResult:
         """Wait up to `timeout` seconds. Never raises for a vanished operation (404)."""

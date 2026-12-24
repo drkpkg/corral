@@ -14,9 +14,8 @@ MANAGE = "/usr/sbin/corral-manage"
 PANEL_PORT = 7443
 INGRESS_PORTS = (9080, 9443)                   # ADR 0007 defaults
 STACK_NETWORK = "incusbr0"                     # the bridge setup creates or finds (ADR 0008)
-SERVICES = ("corral.service", "corral-worker.service")
+SERVICES = ("corral.service", "corral-worker.service", "corral-worker-long.service")
 
-INCUS_PACKAGE_VERSION = "1:7.5.1-ubuntu26.04-202610120541"   # the LAN server's (PLAN 0)
 ZABBLY_KEY_URL = "https://pkgs.zabbly.com/key.asc"
 ZABBLY_KEY_FINGERPRINT = "4EFC590696CB15B87C73A3AD82CC8797C838DCFD"   # measured 2026-10-12
 

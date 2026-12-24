@@ -11,8 +11,12 @@ from infrastructure.database import db
 from shared.auth import Principal, register_authenticator
 
 DEV_SERVER = "postgresql://corral:corral-dev-only@127.0.0.1:55432"
-TEST_DATABASE_URL = os.environ.get("CORRAL_TEST_DATABASE_URL", f"{DEV_SERVER}/corral_test")
-TEST_REDIS_URL = os.environ.get("CORRAL_TEST_REDIS_URL", "redis://127.0.0.1:56379/15")
+# Each pytest-xdist worker (gw0, gw1, ...) has its own database and its own Redis database, so
+# workers never empty each other's tables. Redis has 16, which bounds the workers in the Makefile.
+WORKER = os.environ.get("PYTEST_XDIST_WORKER", "")
+TEST_DATABASE = f"corral_test_{WORKER}" if WORKER else "corral_test"
+TEST_DATABASE_URL = f"{DEV_SERVER}/{TEST_DATABASE}"
+TEST_REDIS_URL = f"redis://127.0.0.1:56379/{15 - int(WORKER.removeprefix('gw') or 0)}"
 
 
 def make_settings(**overrides) -> Settings:
@@ -46,8 +50,8 @@ def migrated_database():
     connection = psycopg2.connect(f"{DEV_SERVER}/corral")
     connection.autocommit = True
     with connection.cursor() as cursor:
-        cursor.execute("DROP DATABASE IF EXISTS corral_test")
-        cursor.execute("CREATE DATABASE corral_test")
+        cursor.execute(f"DROP DATABASE IF EXISTS {TEST_DATABASE}")
+        cursor.execute(f"CREATE DATABASE {TEST_DATABASE}")
     connection.close()
     app = create_app(make_settings())
     with app.app_context():
@@ -75,4 +79,8 @@ def db_app(migrated_database):
         tables = ", ".join(t.name for t in db.metadata.sorted_tables)
         db.session.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
         db.session.commit()
-    return app
+    yield app
+    # Every app has its own pool, and the workers share PostgreSQL's 100 connections.
+    with app.app_context():
+        db.session.remove()
+        db.engine.dispose()

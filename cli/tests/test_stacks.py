@@ -61,6 +61,23 @@ def test_validate_prints_each_problem_with_its_path(manifest, capsys):
     assert api.body("POST", "/api/v1/stacks/validate") == {"manifest": MANIFEST}
 
 
+def test_a_plan_that_only_changes_the_backups_still_asks_to_be_applied(manifest, capsys):
+    """Its schedule starts with the apply, and not when the manifest is stored."""
+    note = "backups: `0 3 * * *` to nas, keeps daily 7, volumes pgdata"
+    answers = {
+        ("POST", "/api/v1/stacks/validate"): (200, {"valid": True, "name": "shop"}),
+        ("PUT", "/api/v1/stacks/shop"): (201, {"revision": {"number": 2}, "created": True})}
+    changed = {**PLAN, "from_revision": 1, "actions": [], "books": {}, "notes": [note]}
+    for plan, expected in (
+            (changed, ["nothing changes in Incus", "apply it to put revision 2 into effect"]),
+            ({**changed, "notes": []}, ["nothing to do", "to record revision 2 as applied"]),
+            ({**changed, "from_revision": 2}, ["nothing to do", "to record revision 2"])):
+        api = Api({**answers, ("POST", "/api/v1/stacks/shop/plans"): (201, plan)})
+        assert run(api, "plan", manifest) == 0
+        out = capsys.readouterr().out
+        assert all(line in out for line in [*expected, "corral apply p-1", *plan["notes"]])
+
+
 def test_plan_stores_the_revision_exactly_as_written_and_prints_the_plan(manifest, capsys):
     api = Api({
         ("POST", "/api/v1/stacks/validate"): (200, {"valid": True, "name": "shop"}),
@@ -101,6 +118,72 @@ def test_plan_delete(capsys):
     out = capsys.readouterr().out
     assert "delete stack shop" in out and "its data is lost" in out
     assert api.body("POST", "/api/v1/stacks/shop/plans") == {"kind": "delete"}
+
+
+LAST = {"state": "take", "asked": "readable", "manifest": "readable", "by": "manifest",
+        "target": "nas", "backup": None, "volumes": ["pgdata"], "lost": [], "pre": 0}
+
+
+@pytest.mark.parametrize("last, line", [
+    (LAST, "last backup: pgdata to nas, readable before anything is destroyed"),
+    ({**LAST, "pre": 2, "asked": "verified"},
+     "last backup: pgdata to nas, after 2 pre command(s), verified before"),
+    ({**LAST, "state": "reuse", "backup": "b-1"}, "last backup: b-1 on nas, taken by a delete"),
+    ({**LAST, "state": "skipped", "by": "plan"}, "last backup: none, because this plan says so"),
+    ({**LAST, "state": "skipped"}, "last backup: none, because the manifest says so"),
+    ({**LAST, "state": "none"}, "last backup: none, the applied revision declares no backups"),
+])
+def test_a_delete_plan_begins_with_its_last_backup(last, line, capsys):
+    plan = {**PLAN, "kind": "delete", "revision": None, "books": {}, "last_backup": last}
+    api = Api({("POST", "/api/v1/stacks/shop/plans"): (201, plan)})
+    assert run(api, "plan", "--delete", "shop", "--last-backup", "stored") == 0
+    out = capsys.readouterr().out
+    assert line in out and out.index(line) < out.index(PLAN["actions"][0]["summary"])
+    assert api.body("POST", "/api/v1/stacks/shop/plans") == {"kind": "delete",
+                                                             "last_backup": "stored"}
+
+
+def test_a_delete_that_is_refused_says_what_would_be_accepted(manifest, capsys):
+    api = Api({("POST", "/api/v1/stacks/shop/plans"): (409, {
+        "title": "Plan refused", "detail": "1 problem(s)", "problems": ["db has a GPU"],
+        "last_backup": {"asked": "verified", "manifest": "verified",
+                        "offers": ["readable", "none"]}})})
+    assert run(api, "plan", "--delete", "shop") == 1
+    err = capsys.readouterr().err
+    assert "  db has a GPU\n" in err and "--last-backup readable or none" in err
+    assert run(api, "plan", manifest, "--last-backup", "none") == 1
+    assert "goes with --delete" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("ends, code", [
+    (("completed", "completed", "completed"), 0), (("completed", "failed"), 1),
+    (("completed", "completed", "unknown"), 2),
+    # A verification that failed is followed by the removal of its copy.
+    (("failed", "completed"), 1)])
+@pytest.mark.parametrize("command", [("apply", "p-1"), ("operation", "7", "--wait")])
+def test_the_operations_that_follow_are_followed(command, ends, code, capsys):
+    chain = {7 + i: {**_operation(status, [(f"step of {7 + i}", "succeeded", "")]),
+                     "id": 7 + i, "kind": f"kind-{i}",
+                     "next": 8 + i if i + 1 < len(ends) else None}
+             for i, status in enumerate(ends)}
+    api = Api({("POST", "/api/v1/plans/p-1/apply"): (202, chain[7]),
+               **{("GET", f"/api/v1/operations/{id_}"): (200, operation)
+                  for id_, operation in chain.items()}})
+    assert run(api, *command, "--interval", "0") == code
+    out = capsys.readouterr().out
+    assert all(f"✓ step of {id_}" in out and f"operation {id_}: {operation['status']}" in out
+               for id_, operation in chain.items())
+
+
+@pytest.mark.parametrize("status, code", [("failed", 1), ("unknown", 2)])
+def test_a_delete_that_stopped_after_what_completed_is_no_success(status, code, capsys):
+    """Every operation completed. The stack is still there."""
+    stored = {**_operation("completed", []), "kind": "backup-store", "next": None,
+              "stopped": {"status": status, "error": "Cannot be verified now: no memory"}}
+    api = Api({("POST", "/api/v1/plans/p-1/apply"): (202, stored)})
+    assert run(api, "apply", "p-1", "--interval", "0") == code
+    err = capsys.readouterr().err
+    assert "nothing of the stack was destroyed" in err and "no memory" in err
 
 
 def _operation(status, steps):

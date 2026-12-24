@@ -4,6 +4,7 @@ export const es = {
     title: 'Instancias',
     new: 'Nueva instancia',
     inventoryUnknown: 'Sin datos del inventario.',
+    readFailed: 'No se pudo leer el inventario.',
     subtitle: (total: number, unmanaged: number, when: string) =>
       `${total} instancias · ${unmanaged} no gestionadas · actualizado ${when}`,
     selected: (n: number) => `${n} ${n === 1 ? 'seleccionada' : 'seleccionadas'}`,
@@ -32,7 +33,6 @@ export const es = {
     recreates: ', que la volvería a crear: se borra con el stack.',
     stackInstances: 'Instancias del stack:',
     plan: 'Planificar borrado del stack',
-    planFailed: 'No se pudo planificar el borrado.',
   },
   table: {
     search: 'Buscar instancias',
@@ -107,6 +107,7 @@ export const en: typeof es = {
     title: 'Instances',
     new: 'New instance',
     inventoryUnknown: 'No inventory data.',
+    readFailed: 'Could not read the inventory.',
     subtitle: (total, unmanaged, when) => `${total} instances · ${unmanaged} unmanaged · updated ${when}`,
     selected: (n) => `${n} selected`,
     clearSelection: 'Clear selection',
@@ -134,7 +135,6 @@ export const en: typeof es = {
     recreates: ', which would create it again: it is deleted with the stack.',
     stackInstances: 'Instances of the stack:',
     plan: 'Plan the stack’s deletion',
-    planFailed: 'Could not plan the deletion.',
   },
   table: {
     search: 'Search instances',

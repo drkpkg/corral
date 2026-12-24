@@ -33,7 +33,7 @@ from infrastructure.incus import (
     ScopeError,
     disk_usage,
 )
-from infrastructure.incus.ownership import STACK_KEY
+from infrastructure.incus.ownership import COPY_KEY, STACK_KEY
 from shared.problem_details import ProblemDetailError
 
 STATE_ACTIONS = ("start", "stop", "restart", "freeze", "unfreeze")
@@ -61,10 +61,21 @@ class Target:
     data: dict
     owner: object            # Owner or UNMANAGED
     stack: Stack | None
+    copy_of: Stack | None = None
 
     @property
     def managed(self) -> bool:
         return self.owner is not UNMANAGED
+
+    @property
+    def copy_refusal(self) -> str | None:
+        """Why nobody acts on it directly: what it says of the backup it is made from would not
+        hold any more, and corral removes it."""
+        original = (self.data.get("config") or {}).get(COPY_KEY)
+        return original and (
+            f"It is part of a temporary copy of stack "
+            f"{self.copy_of.name if self.copy_of else original}, made to verify a backup (ADR "
+            f"0020). corral starts and removes it by itself.")
 
 
 def _record(principal: str, project: str, name: str, target: Target | None, action: str,
@@ -97,8 +108,15 @@ def _target(incus, project: str, name: str) -> Target:
     holder = (resource.data.get("config") or {}).get(STACK_KEY)
     if holder is None:
         return Target(scope, resource.data, UNMANAGED, None)
-    stack = db.session.get(Stack, holder)
-    return Target(scope, resource.data, Owner(stack=holder, revision=0), stack)
+    original = resource.config.get(COPY_KEY)
+    return Target(scope, resource.data, Owner(stack=holder, revision=0),
+                  db.session.get(Stack, holder),
+                  db.session.get(Stack, original) if original else None)
+
+
+def refuse_copy(target: Target) -> None:
+    if target.copy_refusal:
+        raise ProblemDetailError(409, "Temporary copy", target.copy_refusal)
 
 
 def _wait(incus, operation, what: str) -> tuple[str, str]:
@@ -118,6 +136,10 @@ def _act(principal, project, name, action, run, *, detail="", only_unmanaged=Fal
     """Resolve the target, refuse what the ADR does not allow, run, record, answer."""
     with _incus() as incus:
         target = _target(incus, project, name)
+        if target.copy_refusal:
+            _record(principal, project, name, target, action, "refused", target.copy_refusal,
+                    detail)
+            refuse_copy(target)
         if only_unmanaged and target.managed:
             stack = target.stack.name if target.stack else target.owner.stack
             _record(principal, project, name, target, action, "refused",
@@ -171,6 +193,8 @@ def describe(project: str, name: str) -> dict:
         "managed": target.managed,
         "stack": {"id": target.stack.id, "name": target.stack.name} if target.stack else
         ({"id": config.get(STACK_KEY), "name": None} if target.managed else None),
+        "copy_of": config.get(COPY_KEY) and {
+            "id": config[COPY_KEY], "name": target.copy_of.name if target.copy_of else None},
         "image": config.get("image.description"),
         "config": {k: v for k, v in sorted(config.items())
                    if not k.startswith("volatile.") and not k.startswith("environment.")},

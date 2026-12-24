@@ -3,6 +3,7 @@ The route part of a stack's plan (ADR 0007). Each route is a file in the ingress
 stack's member; the plan reads the files there and plans only what differs:
 
 - `write-route` for a route whose file is missing or says something else, then `check-route`;
+- `check-route` alone for a route in place whose last check did not pass;
 - `remove-route` for a file this stack owns that no route asks for any more.
 
 A host routed by another stack, in the ingress or in another stack's latest revision, is refused.
@@ -14,6 +15,7 @@ from dataclasses import dataclass, field
 
 from domains.ingress import routes
 from domains.ingress.template import ROLE, SERVICE, stack_name
+from domains.operations import evidence
 from domains.stacks import interpolation, names
 from domains.stacks.models import Stack, StackRevision
 from infrastructure.database import db
@@ -68,6 +70,21 @@ def read_ingress(incus, member: str) -> Ingress | None:
     return Ingress(stack, instance, scope, found.data.get("status") == "Running", files)
 
 
+def usable_ingress(incus, member: str) -> tuple[Ingress | None, str | None]:
+    """(the member's ingress, None) when it can be used now, or (None, why it cannot)."""
+    enabled = ingress_stack(member)
+    if enabled is None:
+        return None, f"enable the ingress first (corral ingress enable {member})"
+    if enabled.status != "active":
+        return None, f"the ingress on {member} is {enabled.status}; apply its plan first"
+    ingress = read_ingress(incus, member)
+    if ingress is None:
+        return None, f"the ingress on {member} has no instance in Incus"
+    if not ingress.running:
+        return None, f"the ingress instance {ingress.instance} is not running"
+    return ingress, None
+
+
 def _digest(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
@@ -117,8 +134,10 @@ def plan_routes(incus, cluster, stack, manifest: dict, values: dict, member: str
             result.problems.append(f"the host {host} is routed twice in this stack")
         seen.add(host)
 
-    enabled = ingress_stack(member)
-    ingress = read_ingress(incus, member) if enabled else None
+    if wanted:
+        ingress, unusable = usable_ingress(incus, member)
+    else:
+        ingress, unusable = read_ingress(incus, member), None
     if not wanted and (ingress is None or not any(owner == stack.id
                                                   for owner, _ in ingress.files.values())):
         return result
@@ -126,16 +145,8 @@ def plan_routes(incus, cluster, stack, manifest: dict, values: dict, member: str
         if not cluster.ingress_tls:
             result.problems.append("the cluster does not state its ingress TLS mode yet "
                                    "(Ajustes, or PUT /api/v1/cluster/settings)")
-        if enabled is None:
-            result.problems.append(f"routes need the ingress on member {member}: enable it "
-                                   f"first (corral ingress enable {member})")
-        elif enabled.status != "active":
-            result.problems.append(f"the ingress on {member} is {enabled.status}; apply "
-                                   f"its plan first")
-        elif ingress is None:
-            result.problems.append(f"the ingress on {member} has no instance in Incus")
-        elif not ingress.running:
-            result.problems.append(f"the ingress instance {ingress.instance} is not running")
+        if unusable:
+            result.problems.append(f"routes need the ingress on member {member}: {unusable}")
     taken = _hosts_of_other_stacks(stack.id, values)
     for host, *_ in wanted:
         if host in taken:
@@ -167,6 +178,8 @@ def plan_routes(incus, cluster, stack, manifest: dict, values: dict, member: str
                 "summary": f"+ route {host} → {service_name}:{port}",
                 "params": {**base, "host": host, "path": routes.file_path(host),
                            "content": content}})
+        if current != content or not evidence.proven(stack.id, "check-route", ingress.instance,
+                                                     host=host):
             result.actions.append({
                 "action": "check-route", "target": ingress.instance,
                 "summary": f"  route {host}: check {address}",

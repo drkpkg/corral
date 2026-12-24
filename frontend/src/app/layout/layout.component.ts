@@ -1,8 +1,11 @@
-import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, inject, signal } from '@angular/core';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 
 import { AuthService } from '../core/auth.service';
+import { startClock } from '../core/clock';
+import { ConnectionService } from '../core/connection.service';
 import { Messages, t } from '../core/i18n';
+import { formatAbsolute } from '../shared/format';
 import { CORRAL_UI, ToastsComponent } from '../shared/ui';
 
 interface NavItem {
@@ -19,6 +22,7 @@ const NAV: NavItem[] = [
   { path: '/instances', label: 'instances', exact: false, icon: 'M3 4h14v5H3zM3 11h14v5H3zM6 6.5h.01M6 13.5h.01' },
   { path: '/nodes', label: 'nodes', exact: false, icon: 'M4 3h12v14H4zM7 7h6M7 10h6M7 13h3' },
   { path: '/storage', label: 'storage', exact: false, icon: 'M4 5c0-1.1 2.7-2 6-2s6 .9 6 2-2.7 2-6 2-6-.9-6-2zM4 5v10c0 1.1 2.7 2 6 2s6-.9 6-2V5M4 10c0 1.1 2.7 2 6 2s6-.9 6-2' },
+  { path: '/backups', label: 'backups', exact: false, icon: 'M3 3h14v4H3zM4 7v10h12V7M8 10.5h4' },
   { path: '/images', label: 'images', exact: false, icon: 'M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM10 8a2 2 0 1 0 0 4 2 2 0 0 0 0-4z' },
   { path: '/stacks', label: 'stacks', exact: false, icon: 'M10 3l7 4-7 4-7-4zM3 11l7 4 7-4M3 14.5l7 4 7-4' },
   { path: '/activity', label: 'activity', exact: false, icon: 'M3 10h3l2-5 4 10 2-5h3' },
@@ -27,7 +31,8 @@ const NAV: NavItem[] = [
 
 /**
  * The signed-in shell (docs/design.md, "Dashboard"): a brand sidebar with the sections and who
- * is signed in, and the view beside it. Below the sidebar's width the two stack.
+ * is signed in, and the view beside it. Below the sidebar's width the two stack. It also holds
+ * the one connection banner (docs/design.md, "Connection") and the clock that makes ages count.
  */
 @Component({
   selector: 'corral-layout',
@@ -65,19 +70,40 @@ const NAV: NavItem[] = [
           </button>
         </div>
       </nav>
-      <!-- Each view's host element is the outlet's sibling: its sections get the gap. -->
-      <main class="min-w-0 max-w-full flex-[999_1_560px] px-4 py-6 sm:px-8 [&>*:not(router-outlet)]:flex [&>*:not(router-outlet)]:flex-col [&>*:not(router-outlet)]:gap-5">
-        <router-outlet />
-      </main>
+      <div class="flex min-w-0 max-w-full flex-[999_1_560px] flex-col">
+        @if (connection.lost()) {
+          <corral-alert tone="danger" [heading]="t().shell.connection.lost" class="sticky top-0 z-30 mx-4 mt-4 shadow-raised sm:mx-8">
+            <span>{{ t().shell.connection.detail(lastAnswer()) }}</span>
+            <button corralButton size="sm" type="button" class="ml-auto" [busy]="connection.checking()" [disabled]="connection.checking()" (click)="connection.check()">
+              {{ connection.checking() ? t().shell.connection.checking : t().common.retry }}
+            </button>
+          </corral-alert>
+        }
+        <!-- Each view's host element is the outlet's sibling: its sections get the gap. -->
+        <main class="min-w-0 px-4 py-6 sm:px-8 [&>*:not(router-outlet)]:flex [&>*:not(router-outlet)]:flex-col [&>*:not(router-outlet)]:gap-5">
+          <router-outlet />
+        </main>
+      </div>
     </div>
     <corral-toasts />
   `,
 })
 export class LayoutComponent {
   protected readonly auth = inject(AuthService);
+  protected readonly connection = inject(ConnectionService);
   protected readonly nav = NAV;
   protected readonly leaving = signal(false);
   protected readonly t = t;
+
+  constructor() {
+    inject(DestroyRef).onDestroy(startClock());
+  }
+
+  /** The banner is a live region, so it shows a fixed time: an age would be read out again each time it counts. */
+  protected lastAnswer(): string {
+    const at = this.connection.lastAnswerAt();
+    return at === null ? '' : formatAbsolute(at);
+  }
 
   protected roleLabel(role: string): string {
     return t().shell.roles[role] ?? role;

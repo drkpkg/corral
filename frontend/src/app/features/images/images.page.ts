@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, effect, inject, signal, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, WritableSignal, computed, effect, inject, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 
@@ -84,7 +84,7 @@ import { ImageCatalogComponent } from './catalog.component';
                   </td>
                   @if (auth.can('admin')) {
                     <td corralTd class="text-right">
-                      <button corralButton="ghost" size="sm" type="button" (click)="deleting.set(image)">{{ t().common.deleteEllipsis }}</button>
+                      <button corralButton="ghost" size="sm" type="button" (click)="askDelete(image)">{{ t().common.deleteEllipsis }}</button>
                     </td>
                   }
                 </tr>
@@ -107,7 +107,7 @@ import { ImageCatalogComponent } from './catalog.component';
       </section>
     }
 
-    <corral-dialog [heading]="t().images.pullHeading" [open]="pullOpen()" (closed)="pullOpen.set(false)">
+    <corral-dialog [heading]="t().images.pullHeading" [open]="pullOpen()" [busy]="pulling()" (closed)="pullOpen.set(false)">
       <p class="text-small text-muted">{{ t().images.pullTip }}</p>
       <form ngNativeValidate class="flex flex-col gap-4" (ngSubmit)="pull()">
         @if (pullImage(); as image) {
@@ -143,8 +143,11 @@ import { ImageCatalogComponent } from './catalog.component';
         <corral-field [label]="t().common.project" controlId="pull-project">
           <input corralControl id="pull-project" name="project" class="font-mono" required [(ngModel)]="pullProject" />
         </corral-field>
+        @if (pullError()) {
+          <corral-alert tone="danger">{{ pullError() }}</corral-alert>
+        }
         <div class="flex justify-end gap-2">
-          <button corralButton type="button" (click)="pullOpen.set(false)">{{ t().common.cancel }}</button>
+          <button corralButton type="button" [disabled]="pulling()" (click)="pullOpen.set(false)">{{ t().common.cancel }}</button>
           <button corralButton="primary" type="submit" [busy]="pulling()" [disabled]="pulling() || !pullReference || !pullProject">
             {{ pulling() ? t().images.pulling : t().common.download }}
           </button>
@@ -152,13 +155,16 @@ import { ImageCatalogComponent } from './catalog.component';
       </form>
     </corral-dialog>
 
-    <corral-dialog [heading]="t().images.deleteHeading(deleting()?.description ?? '')" [open]="!!deleting()" (closed)="deleting.set(null)">
+    <corral-dialog [heading]="t().images.deleteHeading(deleting()?.description ?? '')" [open]="!!deleting()" [busy]="busy()" (closed)="deleting.set(null)">
       @if (deleting(); as image) {
         <p class="text-small">
           {{ t().images.deleteExplain(bytes(image.size), image.made_from.length > 0) }}
         </p>
+        @if (deleteError()) {
+          <corral-alert tone="danger">{{ deleteError() }}</corral-alert>
+        }
         <div class="flex justify-end gap-2">
-          <button corralButton type="button" (click)="deleting.set(null)">{{ t().common.cancel }}</button>
+          <button corralButton type="button" [disabled]="busy()" (click)="deleting.set(null)">{{ t().common.cancel }}</button>
           <button corralButton="danger" type="button" [busy]="busy()" [disabled]="busy()" (click)="deleteImage(image)">
             {{ busy() ? t().common.deleting : t().images.deleteImage }}
           </button>
@@ -194,7 +200,10 @@ export class ImagesPage {
   protected readonly loading = signal(false);
   protected readonly busy = signal(false);
   protected readonly pulling = signal(false);
+  /** A failed read. A refused pull or delete shows inside its own dialog. */
   protected readonly error = signal('');
+  protected readonly pullError = signal('');
+  protected readonly deleteError = signal('');
   protected readonly deleting = signal<CachedImage | null>(null);
 
   protected readonly pullOpen = signal(false);
@@ -231,6 +240,7 @@ export class ImagesPage {
     this.pullTypes = image ? offeredTypes(image) : [];
     this.pullReference = image ? reference(image) : '';
     this.pullType = type ?? this.pullTypes[0] ?? 'container';
+    this.pullError.set('');
     this.pullOpen.set(true);
   }
 
@@ -239,44 +249,56 @@ export class ImagesPage {
     this.tab.set('catalog');
   }
 
+  /** A refusal stays in the dialog with what was typed; the dialog closes when Incus took it. */
   protected async pull(): Promise<void> {
     this.pulling.set(true);
-    this.error.set('');
+    this.pullError.set('');
+    let done = false;
     try {
       const reference = this.pullReference.trim();
-      this.report(await this.api.pullImage(this.pullProject, imageOf(reference), this.pullType), t().images.pulled(reference));
-      this.pullOpen.set(false);
-      await Promise.all([this.load(), this.catalog()?.load()]);
+      done = this.report(await this.api.pullImage(this.pullProject, imageOf(reference), this.pullType), t().images.pulled(reference), this.pullError);
     } catch (error) {
-      this.pullOpen.set(false);
-      this.error.set(apiErrorMessage(error, t().images.pullFailed));
+      this.pullError.set(apiErrorMessage(error, t().images.pullFailed));
     } finally {
       this.pulling.set(false);
     }
+    if (done) {
+      this.pullOpen.set(false);
+      await Promise.all([this.load(), this.catalog()?.load()]);
+    }
+  }
+
+  protected askDelete(image: CachedImage): void {
+    this.deleteError.set('');
+    this.deleting.set(image);
   }
 
   protected async deleteImage(image: CachedImage): Promise<void> {
     this.busy.set(true);
-    this.error.set('');
+    this.deleteError.set('');
+    let done = false;
     try {
-      this.report(await this.api.deleteImage(image.project, image.fingerprint),
-                  t().images.deleted(image.description ?? image.fingerprint.slice(0, 12)));
-      this.deleting.set(null);
-      await Promise.all([this.load(), this.catalog()?.load()]);
+      done = this.report(await this.api.deleteImage(image.project, image.fingerprint),
+                         t().images.deleted(image.description ?? image.fingerprint.slice(0, 12)), this.deleteError);
     } catch (error) {
-      this.error.set(apiErrorMessage(error, t().images.deleteFailed));
+      this.deleteError.set(apiErrorMessage(error, t().images.deleteFailed));
     } finally {
       this.busy.set(false);
     }
+    if (done) {
+      this.deleting.set(null);
+      await Promise.all([this.load(), this.catalog()?.load()]);
+    }
   }
 
-  /** `unknown` is Incus still working past the wait: its own message says so. */
-  private report(result: ImageActionResult, succeeded: string): void {
+  /** False when Incus refused. `unknown` is Incus still working past the wait: its own message says so. */
+  private report(result: ImageActionResult, succeeded: string, error: WritableSignal<string>): boolean {
     if (result.outcome === 'failed') {
-      this.error.set(result.message);
-    } else {
-      this.toasts.show(result.outcome === 'succeeded' ? succeeded : result.message);
+      error.set(result.message);
+      return false;
     }
+    this.toasts.show(result.outcome === 'succeeded' ? succeeded : result.message);
+    return true;
   }
 
   protected when(at: string | null): string {

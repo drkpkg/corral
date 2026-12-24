@@ -3,12 +3,15 @@ import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 
 import { apiErrorMessage } from '../../core/api-error';
+import { LastBackupLevel } from '../../core/api-types';
 import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
 import { ClusterStore, InstanceRow } from '../../core/cluster.store';
 import { t } from '../../core/i18n';
 import { formatWhen } from '../../shared/format';
 import { CORRAL_UI, ToastService } from '../../shared/ui';
+import { DeletePlanner } from '../plans/delete-planner';
+import { DeleteRefusalComponent } from '../plans/delete-refusal.component';
 import { InstanceTableComponent } from './instance-table.component';
 
 interface Removal {
@@ -20,11 +23,12 @@ interface Removal {
 /**
  * Every instance in every project, of a stack or not (ADR 0012, ADR 0015). An admin deletes
  * unmanaged ones from here, one or several; a stack's instance is deleted with its stack, through
- * the stack's delete plan, since its existence is the manifest's (ADR 0009).
+ * the stack's delete plan, since its existence is the manifest's (ADR 0009). The delete dialog is
+ * busy while it works: it stays open and shows each instance's outcome.
  */
 @Component({
   selector: 'corral-instance-list',
-  imports: [FormsModule, RouterLink, InstanceTableComponent, ...CORRAL_UI],
+  imports: [FormsModule, RouterLink, DeleteRefusalComponent, InstanceTableComponent, ...CORRAL_UI],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <corral-page-header [heading]="t().instances.list.title" [description]="subtitle()">
@@ -36,10 +40,10 @@ interface Removal {
     @if (store.inventory()?.status === 'unknown') {
       <corral-alert tone="danger" [heading]="t().instances.list.inventoryUnknown">{{ store.inventory()!.reason }}</corral-alert>
     }
-    @if (error()) {
-      <corral-alert tone="danger">
-        <span>{{ error() }}</span>
-        <button corralButton size="sm" type="button" class="ml-auto" (click)="error.set('')">{{ t().common.close }}</button>
+    @if (store.error()) {
+      <corral-alert tone="danger" [heading]="t().instances.list.readFailed">
+        <span>{{ store.error() }}</span>
+        <button corralButton size="sm" type="button" class="ml-auto" (click)="store.refresh()">{{ t().common.retry }}</button>
       </corral-alert>
     }
     @if (checked().length) {
@@ -53,7 +57,7 @@ interface Removal {
       <corral-instance-table [rows]="store.instanceRows()" [removable]="removable()" [(checked)]="checked" (remove)="removeRow($event)" />
     </section>
 
-    <corral-dialog [heading]="removalHeading()" [open]="removals().length > 0" (closed)="closeRemoval()">
+    <corral-dialog [heading]="removalHeading()" [open]="removals().length > 0" [busy]="removing()" (closed)="closeRemoval()">
       <div class="flex flex-col gap-1 text-small">
         <span>{{ t().instances.remove.intro }}</span>
         @for (r of removals(); track r.row.key) {
@@ -83,7 +87,7 @@ interface Removal {
       </form>
     </corral-dialog>
 
-    <corral-dialog [heading]="t().instances.stackDelete.heading(stackRow()?.inventory?.name ?? '')" [open]="!!stackRow()" (closed)="stackRow.set(null)">
+    <corral-dialog [heading]="t().instances.stackDelete.heading(stackRow()?.inventory?.name ?? '')" [open]="!!stackRow()" [busy]="planner.busy()" (closed)="stackRow.set(null)">
       @if (stackRow(); as row) {
         <div class="flex flex-col gap-2 text-small">
           <span>
@@ -91,9 +95,10 @@ interface Removal {
           </span>
           <span class="text-muted">{{ t().instances.stackDelete.stackInstances }} <span class="font-mono">{{ stackInstances(row).join(', ') }}</span></span>
         </div>
+        <corral-delete-refusal [planner]="planner" (chosen)="planStackDelete(row, $event)" />
         <div class="flex justify-end gap-2">
-          <button corralButton type="button" (click)="stackRow.set(null)">{{ t().common.cancel }}</button>
-          <button corralButton="danger" type="button" [busy]="planning()" [disabled]="planning() || !stackName(row)" (click)="planStackDelete(row)">
+          <button corralButton type="button" [disabled]="planner.busy()" (click)="stackRow.set(null)">{{ t().common.cancel }}</button>
+          <button corralButton="danger" type="button" [busy]="planner.busy()" [disabled]="planner.busy() || !stackName(row)" (click)="planStackDelete(row)">
             {{ t().instances.stackDelete.plan }}
           </button>
         </div>
@@ -112,8 +117,7 @@ export class InstanceListPage {
   protected readonly removals = signal<Removal[]>([]);
   protected readonly removing = signal(false);
   protected readonly stackRow = signal<InstanceRow | null>(null);
-  protected readonly planning = signal(false);
-  protected readonly error = signal('');
+  protected readonly planner = new DeletePlanner(this.api);
   protected typed = '';
   protected readonly t = t;
 
@@ -144,6 +148,7 @@ export class InstanceListPage {
 
   protected removeRow(row: InstanceRow): void {
     if (row.inventory.managed) {
+      this.planner.clear();
       this.stackRow.set(row);
     } else {
       this.confirmRemoval([row]);
@@ -176,10 +181,11 @@ export class InstanceListPage {
         this.update(row.key, 'failed', apiErrorMessage(error, t().instances.remove.deleteFailed));
       }
     }
-    this.removing.set(false);
     const done = this.removals().filter((r) => r.outcome === 'succeeded').map((r) => r.row.key);
     this.checked.update((keys) => keys.filter((k) => !done.includes(k)));
+    // Busy through the read, so the dialog cannot send a retry before the list is current.
     await this.store.refresh();
+    this.removing.set(false);
     if (done.length) {
       this.toasts.show(done.length === 1 ? t().instances.remove.deletedOne(done[0].split('/')[1]) : t().instances.remove.deletedMany(done.length), 'success');
     }
@@ -199,21 +205,15 @@ export class InstanceListPage {
       .map((r) => r.inventory.name);
   }
 
-  protected async planStackDelete(row: InstanceRow): Promise<void> {
+  protected async planStackDelete(row: InstanceRow, level?: LastBackupLevel): Promise<void> {
     const stack = this.stackName(row);
     if (!stack) {
       return;
     }
-    this.planning.set(true);
-    try {
-      const plan = await this.api.plan(stack, 'delete');
+    const id = await this.planner.plan(stack, level);
+    if (id) {
       this.stackRow.set(null);
-      await this.router.navigate(['/plans', plan.id]);
-    } catch (error) {
-      this.stackRow.set(null);
-      this.error.set(apiErrorMessage(error, t().instances.stackDelete.planFailed));
-    } finally {
-      this.planning.set(false);
+      await this.router.navigate(['/plans', id]);
     }
   }
 

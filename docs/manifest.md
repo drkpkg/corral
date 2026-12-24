@@ -127,6 +127,8 @@ that before a manifest exists. `$${` is a literal `${`, for shell scripts in `fi
 - `ready` gates the plan. A step that creates, restarts or replaces a service completes only when
   `ready` passes within `timeout`. A blue-green swap waits for it.
 - `live` feeds monitoring only. It never restarts anything by itself (ADR 0005).
+- On a member other than corral's own host, `http` and `tcp` need that member's ingress enabled
+  (ADR 0014). `exec` does not.
 - These probe kinds exist: `http`, `tcp` and `exec`. A probe's result has three states (`pass`,
   `fail`, `unknown`), and "could not run the probe" is `unknown`, never `fail`.
 
@@ -134,18 +136,69 @@ that before a manifest exists. `$${` is a literal `${`, for shell scripts in `fi
 
 ```yaml
 backups:
-  schedule: "0 3 * * *"
+  schedule: "0 3 * * *"             # in the time zone of corral's host
   target: s3-main                   # a backup target declared on the cluster, not in the manifest
-  retention: {daily: 7, weekly: 4}  # the newest backup is never purged
-  pre:                              # consistent ordering: dump before copying volumes
+  retention: {daily: 7, weekly: 4}  # optional; {daily: 7} when absent
+  pre:                              # optional; run in order before the volumes are frozen
     - service: db
       exec: [sh, -c, "pg_dump -U postgres shop > /var/lib/postgresql/data/dump.sql"]
-  verify: {restore: true, probe: ready}   # verified means restored and probed, not "exit 0"
+      timeout: 10m                  # the default
+  verify:                           # optional; how far the newest backup is checked, and when
+    schedule: "0 5 * * 0"           # the default
+    restore: false                  # true: start an isolated copy of the stack from it
+    beforeDelete: true              # the default: a last backup before the stack is deleted
+    acceptUnknownSpool: false       # only with restore; see below
 ```
 
-The volumes backed up are the ones with `backup: true`. A restore writes into the *target*
+- The volumes backed up are the ones with `backup: true`, and there has to be one.
+- A schedule has five fields: minute, hour, day of the month, month and day of the week (0 and 7 are
+  Sunday). Each takes `*`, lists, ranges and steps.
+- `retention` says how many days, weeks and months keep their newest scheduled backup. A key left out
+  keeps none. The newest backup is always kept, and a backup taken by hand is never deleted by
+  retention.
+- A `pre` command that fails, runs out of time or cannot be run fails the backup, and nothing is
+  frozen. It runs under `timeout`, which the image has to have. `${...}` in it is the shell's.
+- Write a dump to a file on a volume that is backed up. What a command prints is kept only to explain
+  a failure.
+- Changing `backups` needs no update of the instances: the plan has no actions, and applying it
+  changes the schedule.
+- `verify` says how far the newest backup is checked. By default corral reads it back from the
+  target and the backup is `readable`. With `restore: true`, corral starts a temporary copy of the
+  stack from it, and the backup is `verified` once the copy's ready probes pass.
+- With `beforeDelete`, deleting the stack first takes a backup and checks it to that same level. A
+  delete plan can ask for less, with `corral plan --delete <stack> --last-backup <level>`, where the
+  level is `readable`, `stored` or `none`. A stack whose first apply with `backups` did not complete
+  can only be deleted without one.
+- Incus does not always say how much room the member has to receive a backup in. corral then refuses
+  the copy, unless `acceptUnknownSpool` is `true`.
+
+A restore writes into the *target*
 stack's volumes through an explicit volume map. In OSaaS, a dev restore without one nearly
 overwrote production's volume (2026-10-04).
+
+### The copy that `verify.restore` starts
+
+The copy runs on the stack's own member, on a network that reaches nothing else. Each run takes the
+stack's disk and memory a second time on that member while it lasts, and is refused when either is
+short. What the copy leaves out, and why there can be none, is in the notes of the stack's plan.
+
+| In the manifest | In the copy |
+|---|---|
+| `type`, `image`, `resources`, `env`, `files`, `mounts`, `secrets`, `probes.ready` | kept; the secrets are the backup's |
+| `incus.config`: `limits.*`, `security.nesting`, `security.secureboot`, `security.csm`, `security.syscalls.*`, `security.guestapi*`, `security.idmap.*`, `linux.sysctl.*`, `cloud-init.*`, `user.*`, `oci.*` | kept |
+| `routes`, `probes.live`, `egress`, `update` | left out |
+| `incus.config`: `boot.*`, `snapshots.*`, `migration.*`, `cluster.*`, `placement.*`, `security.protection.*` | left out |
+| a `proxy` device that listens on the member | left out |
+| a volume without `backup: true` | made empty |
+| `gpu`, any other device, a `proxy` with another `bind`, and any other `incus.config` key | there is no copy |
+| `${services.<name>.ipv4}` outside a `proxy` that is left out | there is no copy |
+| a volume with `backup: true` that no service with a ready probe mounts | there is no copy |
+
+- A service that needs another stack, the internet or DNS to become ready does not become ready in
+  the copy, and the check fails.
+- cloud-init runs again in the copy, with no network to install packages from.
+- One copy runs at a time in the cluster. A second stack's check waits for the first copy to be
+  deleted.
 
 ## Routes
 
@@ -264,7 +317,6 @@ own certificate, which the ingress answers with a 502.
 A manifest that uses these validates against the schema, and is then refused with the phase that
 builds it:
 
-- `backups` (PLAN phase 6);
 - `egress`;
 - any plan that would change, replace or remove something that already exists (PLAN phase 3).
 

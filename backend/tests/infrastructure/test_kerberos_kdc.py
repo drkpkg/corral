@@ -25,7 +25,11 @@ SERVICE = f"HTTP/{HOST}@{REALM}"
 CONF = {"libdefaults": {"dns_canonicalize_hostname": "false", "rdns": "false"}}
 
 
-def _realm(password: str, tmp_path, name: str, portbase: int = 61000):
+# Each pytest-xdist worker has its own ports: two KDCs on one do not start.
+PORTS = 61000 + 200 * int(os.environ.get("PYTEST_XDIST_WORKER", "gw0").removeprefix("gw"))
+
+
+def _realm(password: str, tmp_path, name: str, portbase: int = PORTS):
     realm = k5test.K5Realm(realm=REALM, start_kadmind=False, get_creds=False, krb5_conf=CONF,
                            portbase=portbase)
     realm.addprinc("ana", password)
@@ -67,7 +71,7 @@ def test_a_forged_kdc_that_knows_the_password_is_refused(realm, tmp_path, monkey
     happily issues a TGT for the password it chose. Its ticket for HTTP/ is sealed with its own
     key, which corral's keytab does not hold."""
     _, real_service = realm
-    forged, forged_keytab = _realm("attacker-chosen", tmp_path, "forged", portbase=61100)
+    forged, forged_keytab = _realm("attacker-chosen", tmp_path, "forged", portbase=PORTS + 100)
     try:
         for key, value in forged.env.items():
             monkeypatch.setenv(key, value)

@@ -44,4 +44,3 @@ spec:
     pre:
       - service: db
         exec: [sh, -c, "pg_dump -U postgres shop > /var/lib/postgresql/data/dump.sql"]
-    verify: {restore: true, probe: ready}

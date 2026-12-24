@@ -1,9 +1,11 @@
 import {
+  firstLine,
   formatAbsolute,
   formatBitrate,
   formatBytes,
   formatCores,
   formatDuration,
+  formatInZone,
   formatPercent,
   formatRate,
   formatUsedOf,
@@ -29,6 +31,17 @@ describe('the es-BO formats', () => {
     expect(formatPercent(undefined)).toBe('—');
     expect(formatBitrate(null)).toBe('—');
     expect(formatCores(null, 2)).toBe('—');
+  });
+
+  it("writes a time on the clock of the host's zone and names it", () => {
+    expect(formatInZone('2026-12-24T07:00:00+00:00', 'America/La_Paz')).toBe('24/12 03:00 (America/La_Paz)');
+    expect(formatInZone('2026-12-24T04:00:00+00:00', 'America/La_Paz')).toBe('24/12 00:00 (America/La_Paz)');
+    expect(formatInZone('2026-12-24T07:00:00+00:00', 'Not/AZone')).toBe(formatAbsolute('2026-12-24T07:00:00+00:00'));
+  });
+
+  it("cuts a command's output to its first line", () => {
+    expect(firstLine('\nexited 1\nstderr')).toBe('exited 1');
+    expect(firstLine(null)).toBe('');
   });
 
   it('says used of total in one unit', () => {
